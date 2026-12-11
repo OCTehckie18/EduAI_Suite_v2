@@ -14,7 +14,7 @@ staticfiles/
 devOps_assignments/
 generate_ci_doc.py
 .claude/
-
+brag-output
 # Node / Frontends
 node_modules/
 dist/
