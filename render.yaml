@@ -10,6 +10,10 @@ services:
     rootDir: backend
     dockerContext: .
     dockerfilePath: ./Dockerfile
+    # The free plan has no shell, so the first Master Admin is created at start-up from
+    # DJANGO_SUPERUSER_EMAIL and DJANGO_SUPERUSER_PASSWORD (set them on the service's Environment page).
+    # It is skipped when they are unset or the account already exists.
+    dockerCommand: sh -c "python manage.py migrate && (python manage.py createsuperuser --noinput || true) && daphne -b 0.0.0.0 -p 8000 config.asgi:application"
     autoDeployTrigger: commit
     envVars:
       - key: DJANGO_SETTINGS_MODULE
