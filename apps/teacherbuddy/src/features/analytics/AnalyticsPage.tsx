@@ -26,10 +26,10 @@ interface Course {
 
 interface AnalyticsData {
   overview: {
-    avg_score: string;
+    avg_score: string | null;
     total_students: number;
     at_risk_count: number;
-    attendance_rate: string;
+    attendance_rate: string | null;
   };
   risk_students: any[];
   performance_trend: any[];
@@ -69,7 +69,7 @@ const RiskCell: React.FC<{ value: number; label: string }> = ({ value, label }) 
     <div className="flex flex-col items-center gap-1">
       <div
         className="w-9 h-9 rounded-lg flex items-center justify-center text-xs font-bold transition-transform hover:scale-110 cursor-pointer"
-        style={{ background: bg, color, border: `1.5px solid ${color}30` }}
+        style={{ background: bg, color, border: `1.5px solid color-mix(in srgb, ${color} 19%, transparent)` }}
         title={`${label}: ${safeValue}`}
       >
         {safeValue}
@@ -106,6 +106,7 @@ export const AnalyticsPage: React.FC = () => {
   const [expandedStudent, setExpandedStudent] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
   const [uploading, setUploading] = useState(false);
+  const [uploadError, setUploadError] = useState("");
   const imputeMethod = "blank";
   const [fileName, setFileName] = useState(persisted?.fileName || "");
   
@@ -213,16 +214,16 @@ export const AnalyticsPage: React.FC = () => {
         body: formData,
       });
       if (!res.ok) {
-        const errData = await res.json();
-        throw new Error(errData.detail || "Upload failed");
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.detail || "The file could not be read.");
       }
+      setUploadError("");
       const data = await res.json();
       setUploadedData(data);
       setDataSource("upload");
       setActiveTab("overview");
     } catch (err) {
-      console.error("Upload failed:", err);
-      alert(`Upload failed: ${err instanceof Error ? err.message : 'Unknown error'}`);
+      setUploadError(err instanceof Error && err.message !== "Failed to fetch" ? err.message : "Could not reach the server. Check your connection and try again.");
     } finally {
       setUploading(false);
     }
@@ -237,10 +238,10 @@ export const AnalyticsPage: React.FC = () => {
     // Overview metrics
     csvContent += "OVERVIEW\n";
     if (dataSource === "platform" && analytics) {
-      csvContent += `Class Average,${analytics.overview.avg_score}\n`;
+      csvContent += `Class Average,${analytics.overview.avg_score ?? "Not recorded"}\n`;
       csvContent += `Total Students,${analytics.overview.total_students}\n`;
       csvContent += `At-Risk Count,${analytics.overview.at_risk_count}\n`;
-      csvContent += `Attendance Rate,${analytics.overview.attendance_rate}\n`;
+      csvContent += `Attendance Rate,${analytics.overview.attendance_rate ?? "Not recorded"}\n`;
     } else if (uploadedData) {
       csvContent += `Class Average,${uploadedData.summary.avg_score}\n`;
       csvContent += `Total Students,${uploadedData.summary.rows}\n`;
@@ -272,7 +273,7 @@ export const AnalyticsPage: React.FC = () => {
     document.body.removeChild(link);
   };
 
-  const COLORS = ['#264796', '#3460c4', '#d0ae61', '#d97706', '#dc2626'];
+  const COLORS = ['var(--color-brand-blue)', 'var(--color-brand-blue-light)', 'var(--color-brand-gold)', '#d97706', '#dc2626'];
 
   const renderOverview = () => {
     const data = dataSource === "platform" ? analytics : uploadedData;
@@ -280,13 +281,13 @@ export const AnalyticsPage: React.FC = () => {
 
     const stats = dataSource === "platform" 
       ? [
-          { label: "Average Score", value: analytics?.overview?.avg_score || "0%", color: "#264796", icon: <TrendingUp size={16}/> },
+          { label: "Average Score", value: analytics?.overview?.avg_score ?? "Not recorded", color: "var(--color-brand-blue)", icon: <TrendingUp size={16}/> },
           { label: "Total Students", value: analytics?.overview?.total_students || 0, color: "#16a34a", icon: <Users size={16}/> },
           { label: "At-Risk Count", value: analytics?.overview?.at_risk_count || 0, color: "#dc2626", icon: <AlertTriangle size={16}/> },
-          { label: "Average Attendance", value: analytics?.overview?.attendance_rate || "0%", color: "#d97706", icon: <Activity size={16}/> },
+          { label: "Average Attendance", value: analytics?.overview?.attendance_rate ?? "Not recorded", color: "#d97706", icon: <Activity size={16}/> },
         ]
       : [
-          { label: "Average Score", value: `${uploadedData?.summary?.avg_score}${uploadedData?.summary?.scale === 100 ? '%' : ''}`, color: "#264796", icon: <TrendingUp size={16}/> },
+          { label: "Average Score", value: `${uploadedData?.summary?.avg_score}${uploadedData?.summary?.scale === 100 ? '%' : ''}`, color: "var(--color-brand-blue)", icon: <TrendingUp size={16}/> },
           { label: "Total Students", value: uploadedData?.summary?.rows || 0, color: "#16a34a", icon: <Users size={16}/> },
           { label: "At-Risk", value: uploadedData?.risk_students?.length || 0, color: "#dc2626", icon: <AlertTriangle size={16}/> },
           { label: "Average Attendance", value: uploadedData?.summary?.avg_attendance != null ? `${uploadedData.summary.avg_attendance}%` : "Not in upload", color: "#d97706", icon: <Activity size={16}/> },
@@ -328,8 +329,8 @@ export const AnalyticsPage: React.FC = () => {
                 <AreaChart data={analytics?.performance_trend}>
                   <defs>
                     <linearGradient id="colorAvg" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#264796" stopOpacity={0.3}/>
-                      <stop offset="95%" stopColor="#264796" stopOpacity={0}/>
+                      <stop offset="5%" stopColor="var(--color-brand-blue)" stopOpacity={0.3}/>
+                      <stop offset="95%" stopColor="var(--color-brand-blue)" stopOpacity={0}/>
                     </linearGradient>
                   </defs>
                   <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="rgba(0,0,0,0.05)" />
@@ -338,7 +339,7 @@ export const AnalyticsPage: React.FC = () => {
                   <Tooltip 
                     contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }}
                   />
-                  <Area type="monotone" dataKey="score" stroke="#264796" fillOpacity={1} fill="url(#colorAvg)" strokeWidth={3} />
+                  <Area type="monotone" dataKey="score" stroke="var(--color-brand-blue)" fillOpacity={1} fill="url(#colorAvg)" strokeWidth={3} />
                 </AreaChart>
               ) : (
                 <BarChart data={uploadedData?.distribution}>
@@ -352,7 +353,7 @@ export const AnalyticsPage: React.FC = () => {
                     ]}
                     contentStyle={{ borderRadius: '12px', border: 'none', boxShadow: '0 10px 15px -3px rgba(0,0,0,0.1)' }}
                   />
-                  <Bar dataKey="count" name="Students" fill="#3460c4" radius={[4, 4, 0, 0]} barSize={40}>
+                  <Bar dataKey="count" name="Students" fill="var(--color-brand-blue-light)" radius={[4, 4, 0, 0]} barSize={40}>
                     {uploadedData?.distribution.map((entry, index) => (
                       <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />
                     ))}
@@ -442,7 +443,7 @@ export const AnalyticsPage: React.FC = () => {
                     {/* The Curve */}
                     <Scatter 
                       data={curvePoints} 
-                      line={{ stroke: '#264796', strokeWidth: 2 }} 
+                      line={{ stroke: 'var(--color-brand-blue)', strokeWidth: 2 }} 
                       shape={() => null} 
                       isAnimationActive={false}
                     />
@@ -483,7 +484,7 @@ export const AnalyticsPage: React.FC = () => {
           </div>
         )}
         {students.map((s: any) => (
-          <div key={s.id} className="animate-fade-in-up">
+          <div key={s.id} >
             <div
               className="flex items-center gap-3 p-4 rounded-xl cursor-pointer hover:shadow-md transition-all bg-white/60 border border-slate-100 hover:border-blue-200"
               onClick={() => setExpandedStudent(expandedStudent === s.id ? null : s.id)}
@@ -507,7 +508,7 @@ export const AnalyticsPage: React.FC = () => {
               </div>
               {!s.missing_data && (
                 <div className="flex gap-4">
-                   <RiskCell value={100 - (s.attendance ?? 80)} label="Absent" />
+                   {s.attendance != null && <RiskCell value={100 - s.attendance} label="Absent" />}
                    <RiskCell value={100 - s.avgScore} label="Marks" />
                 </div>
               )}
@@ -533,7 +534,7 @@ export const AnalyticsPage: React.FC = () => {
                       </div>
                       <div className="p-3 bg-white rounded-lg border border-slate-100 text-center">
                         <p className="text-xs text-slate-500 mb-1">Attendance</p>
-                        <p className="text-lg font-bold text-slate-800">{s.attendance ?? 85}%</p>
+                        <p className="text-lg font-bold text-slate-800">{s.attendance != null ? `${s.attendance}%` : "Not recorded"}</p>
                       </div>
                       <div className="p-3 bg-white rounded-lg border border-slate-100 text-center">
                         <p className="text-xs text-slate-500 mb-1">Risk Factor</p>
@@ -556,9 +557,9 @@ export const AnalyticsPage: React.FC = () => {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
           <h1 className="text-3xl font-black tracking-tight bg-gradient-to-r from-blue-900 to-blue-600 bg-clip-text text-transparent" style={{ fontFamily: "var(--font-display)" }}>
-            Risk Intelligence Dashboard
+            Performance analysis
           </h1>
-          <p className="text-sm text-slate-500 mt-1">Real-time performance monitoring and predictive risk analytics.</p>
+          <p className="text-sm text-slate-500 mt-1">Per-class figures, or analyse marks from a spreadsheet you upload.</p>
         </div>
 
         <div className="flex items-center gap-2 bg-white p-1 rounded-2xl border border-slate-100 shadow-sm self-start">
@@ -623,7 +624,7 @@ export const AnalyticsPage: React.FC = () => {
                   value={selectedCourseId || ""}
                   onChange={e => setSelectedCourseId(Number(e.target.value))}
                 >
-                  {Array.isArray(courses) && courses.map(c => <option key={c.id} value={c.id}>{c.code} — {c.name}</option>)}
+                  {Array.isArray(courses) && courses.map(c => <option key={c.id} value={c.id}>{c.code}: {c.name}</option>)}
                 </select>
                 <ChevronDown size={14} className="absolute right-0 top-1/2 -translate-y-1/2 text-blue-900 pointer-events-none" />
               </div>
@@ -672,6 +673,9 @@ export const AnalyticsPage: React.FC = () => {
           </button>
         </div>
       </div>
+      {uploadError && (
+        <p role="alert" className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{uploadError}</p>
+      )}
 
       <input 
         type="file" 
@@ -682,7 +686,7 @@ export const AnalyticsPage: React.FC = () => {
       />
 
       {/* Tabs Navigation */}
-      <div className="flex gap-1 bg-slate-100/50 p-1 rounded-2xl w-fit">
+      <div className="flex gap-1 bg-slate-100/50 p-1 rounded-2xl w-fit max-w-full overflow-x-auto">
         {(["overview", "risk", "subjects", "raw"] as const).map(tab => (
           <button
             key={tab}

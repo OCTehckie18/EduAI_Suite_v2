@@ -1,3 +1,4 @@
+import { useModule } from "../../shared/university";
 import React, { useEffect, useState } from "react";
 import {
   Users, BrainCircuit, AlertTriangle, TrendingUp, BookOpen,
@@ -6,6 +7,7 @@ import {
   Plus, XCircle
 } from "lucide-react";
 import { GlassCard } from "../../shared/components/GlassCard";
+import { TeacherTestRuns } from "../games/TeacherTestRuns";
 import { Link } from "react-router-dom";
 import { API_ENDPOINTS } from "../../shared/utils/apiConfig";
 import { useAuthStore } from "../../store/useAuthStore";
@@ -27,13 +29,22 @@ const iconMap: Record<string, any> = {
 };
 
 export const DashboardPage: React.FC = () => {
+  const appointmentsOn = useModule("appointments");
+  const reportsOn = useModule("reports");
+  const mailOn = useModule("mail");
   const { user: authUser } = useAuthStore();
   const [data, setData] = useState<any>(null);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  // Approve/Reject problems belong to that widget: they must not replace the whole dashboard.
+  const [appointmentError, setAppointmentError] = useState("");
+  const [busyAppointment, setBusyAppointment] = useState<number | null>(null);
 
   const updateAppointment = async (appointmentId: number, status: "approved" | "rejected") => {
+    if (busyAppointment !== null) return; // ignore a second click while one request is running
+    setBusyAppointment(appointmentId);
+    setAppointmentError("");
     try {
       const response = await fetch(`${API_ENDPOINTS.APPOINTMENTS}/${appointmentId}/status`, {
         method: "PATCH",
@@ -48,7 +59,10 @@ export const DashboardPage: React.FC = () => {
           notes: status === "approved" ? "Approved from dashboard." : "Rejected from dashboard.",
         }),
       });
-      if (!response.ok) throw new Error("Could not update appointment");
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || body.error?.message || "Could not update that appointment.");
+      }
       setData((previous: any) => ({
         ...previous,
         pendingAppointments: (previous.pendingAppointments || []).filter(
@@ -56,29 +70,48 @@ export const DashboardPage: React.FC = () => {
         ),
       }));
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not update appointment");
+      setAppointmentError(err instanceof Error ? err.message : "Could not update that appointment.");
+    } finally {
+      setBusyAppointment(null);
+    }
+  };
+
+  const fetchDashboardData = async () => {
+    try {
+      setLoading(true);
+      setError(null);
+      // The server works out which teacher you are from your login; nothing about you is sent.
+      const response = await fetch(`${API_ENDPOINTS.DASHBOARD}/summary`);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || body.error?.message || "Failed to fetch dashboard data");
+      }
+      setData(await response.json());
+    } catch (err: any) {
+      console.error(err);
+      setError(err.message);
+    } finally {
+      setLoading(false);
     }
   };
 
   useEffect(() => {
-    const fetchDashboardData = async () => {
-      try {
-        setLoading(true);
-        const query = authUser?.name ? `?teacher_name=${encodeURIComponent(authUser.name)}` : '';
-        const response = await fetch(`${API_ENDPOINTS.DASHBOARD}/summary${query}`);
-        if (!response.ok) throw new Error("Failed to fetch dashboard data");
-        const json = await response.json();
-        setData(json);
-      } catch (err: any) {
-        console.error(err);
-        setError(err.message);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    fetchDashboardData();
+    void fetchDashboardData();
+    // The counts that change while a teacher works (requests, submissions) are refreshed when the tab is shown again.
+    const onVisible = () => { if (document.visibilityState === "visible") void refreshQuietly(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
+
+  /** Reload in the background: the page keeps showing what it has, and only updates if the reload works. */
+  const refreshQuietly = async () => {
+    try {
+      const response = await fetch(`${API_ENDPOINTS.DASHBOARD}/summary`);
+      if (response.ok) setData(await response.json());
+    } catch {
+      /* keep the data already on screen */
+    }
+  };
 
   if (loading) {
     return (
@@ -95,7 +128,7 @@ export const DashboardPage: React.FC = () => {
         <AlertTriangle className="w-12 h-12 text-destructive" />
         <h2 className="text-xl font-bold">Something went wrong</h2>
         <p className="text-muted-foreground">{error || "Failed to load dashboard data"}</p>
-        <button onClick={() => window.location.reload()} className="btn btn-primary mt-2">
+        <button onClick={() => void fetchDashboardData()} className="btn btn-primary mt-2">
           Try Again
         </button>
       </div>
@@ -112,12 +145,15 @@ export const DashboardPage: React.FC = () => {
     recentReports = [],
     mailStats = { sentThisWeek: 0, lastSentAt: null },
     upcomingExams = [],
-    engagementSnapshot = { avgAttendance: 0, avgScore: 0, atRiskCount: 0, studentCount: 0 },
+    engagementSnapshot = { avgAttendance: null, avgScore: null, atRiskCount: 0, studentCount: 0 },
     calendarEventsThisWeek = 0,
+    markingQueue = { total: 0, items: [] },
+    dueSoon = [],
+    examResults = [],
   } = data;
 
   return (
-    <div className="space-y-7 animate-fade-in">
+    <div className="space-y-7">
       {/* Page Header */}
       <div className="flex items-start justify-between">
         <div>
@@ -125,30 +161,26 @@ export const DashboardPage: React.FC = () => {
             {getGreeting()}, {authUser?.name || "Professor"}
           </h1>
           <p className="text-sm mt-1" style={{ color: "var(--color-text-muted)" }}>
-            {getFormattedDate()} — Here's your academic overview for today.
+            {getFormattedDate()}. Here's your academic overview for today.
           </p>
         </div>
-        <div className="flex flex-wrap justify-end gap-2">
-          <Link to="/exams" className="btn btn-outline text-xs"><Plus size={13} /> Create Exam</Link>
-          <Link to="/mail" className="btn btn-outline text-xs"><Mail size={13} /> Send Mail</Link>
-          <Link to="/reports" className="btn btn-outline text-xs"><FileText size={13} /> Generate Report</Link>
-          <Link to="/appointments" className="btn btn-primary text-xs"><Calendar size={13} /> Schedule Appointment</Link>
-        </div>
       </div>
+
+      <TeacherTestRuns />
 
       <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
         <Link to="/exams" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
           <Plus size={16} className="text-blue-600" /><span className="text-xs font-bold">Create Exam</span>
         </Link>
-        <Link to="/mail" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
+        {mailOn && <Link to="/mail" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
           <Mail size={16} className="text-indigo-600" /><span className="text-xs font-bold">Send Mail</span>
-        </Link>
-        <Link to="/reports" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
+        </Link>}
+        {reportsOn && <Link to="/reports" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
           <FileText size={16} className="text-amber-600" /><span className="text-xs font-bold">Generate Report</span>
-        </Link>
-        <Link to="/appointments" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
+        </Link>}
+        {appointmentsOn && <Link to="/appointments" className="glass-card flex items-center gap-3 p-3 transition hover:-translate-y-0.5">
           <Calendar size={16} className="text-emerald-600" /><span className="text-xs font-bold">Appointments</span>
-        </Link>
+        </Link>}
       </div>
 
       {/* Stats Grid */}
@@ -158,7 +190,7 @@ export const DashboardPage: React.FC = () => {
           return (
             <div
               key={stat.label}
-              className={`glass-card p-5 border-l-4 ${stat.accent} animate-fade-in-up delay-${i}00`}
+              className={`glass-card p-5 border-l-4 ${stat.accent}`}
             >
               <div className="flex items-center justify-between mb-3">
                 <div className="w-10 h-10 rounded-xl flex items-center justify-center" style={{ background: stat.bg }}>
@@ -192,7 +224,7 @@ export const DashboardPage: React.FC = () => {
           <div className="grid sm:grid-cols-2 gap-4">
             {classrooms.map((cls: any, i: number) => (
               <Link to={`/classrooms/${cls.id}`} key={cls.id}>
-                <GlassCard interactive className={`animate-fade-in-up delay-${i % 3}00`}>
+                <GlassCard interactive>
                   <div className="gradient-blue rounded-xl mb-4 p-4 h-28 flex flex-col justify-between relative overflow-hidden">
                     <div className="absolute -right-4 -top-4 w-24 h-24 rounded-full opacity-10 bg-white" />
                     <div className="absolute -right-2 -bottom-6 w-20 h-20 rounded-full opacity-8 bg-white" />
@@ -213,16 +245,16 @@ export const DashboardPage: React.FC = () => {
                   </div>
                   <div className="space-y-3">
                     <div className="progress-bar">
-                      <div className="progress-fill" style={{ width: `${cls.progress}%` }} />
+                      <div className="progress-fill" style={{ width: `${cls.progress ?? 0}%` }} />
                     </div>
                     <div className="flex items-center justify-between text-xs" style={{ color: "var(--color-text-muted)" }}>
                       <div className="flex items-center gap-1.5">
                         <Users size={13} /> {cls.students} Students
                       </div>
                       <div className="flex items-center gap-1.5">
-                        <Clock size={13} /> {cls.time}
+                        {cls.time && <><Clock size={13} /> {cls.time}</>}
                       </div>
-                      <span className="font-semibold" style={{ color: "var(--color-brand-blue)" }}>{cls.progress}%</span>
+                      <span className="font-semibold" style={{ color: "var(--color-brand-blue)" }}>{cls.progress == null ? "No work handed in yet" : `${cls.graded} of ${cls.submitted} graded`}</span>
                     </div>
                   </div>
                 </GlassCard>
@@ -245,8 +277,8 @@ export const DashboardPage: React.FC = () => {
               </Link>
             </div>
             <div className="space-y-2.5">
-              {schedule.map((s: any) => (
-                <div key={s.name} className="flex items-center gap-3 p-2.5 rounded-lg border"
+              {schedule.map((s: any, index: number) => (
+                <div key={`${s.name}-${index}`} className="flex items-center gap-3 p-2.5 rounded-lg border"
                   style={{ borderColor: "var(--color-border)", background: "var(--color-bg-grad1)" }}>
                   <div className="flex flex-col items-center w-12 shrink-0">
                     <p className="text-[10px] font-bold" style={{ color: "var(--color-brand-blue)" }}>{s.time.split(" ")[0]}</p>
@@ -271,15 +303,16 @@ export const DashboardPage: React.FC = () => {
           <GlassCard padding="sm">
             <div className="flex items-center gap-2 mb-3">
               <AlertTriangle size={15} className="text-red-500" />
-              <h3 className="section-title text-sm">AI Risk Alerts</h3>
+              <h3 className="section-title text-sm">Students Needing Support</h3>
             </div>
             <div className="space-y-2">
+              {riskAlerts.length === 0 && (
+                <p className="py-3 text-center text-xs italic" style={{ color: "var(--color-text-muted)" }}>
+                  No student is below 60% on graded work right now.
+                </p>
+              )}
               {riskAlerts.map((alert: any) => (
-                <div key={alert.id} className="flex items-center gap-2.5 p-2.5 rounded-lg cursor-pointer transition-colors"
-                  style={{}}
-                  onMouseEnter={(e) => e.currentTarget.style.background = 'var(--color-border)'}
-                  onMouseLeave={(e) => e.currentTarget.style.background = 'transparent'}
-                >
+                <div key={alert.id} className="flex items-center gap-2.5 p-2.5 rounded-lg">
                   <div className={`w-8 h-8 rounded-full flex items-center justify-center text-[10px] font-bold shrink-0 ${
                     alert.level === "high" ? "bg-red-100 text-red-700" : "bg-orange-100 text-orange-700"
                   }`}>
@@ -291,14 +324,14 @@ export const DashboardPage: React.FC = () => {
                   </div>
                   <div className="text-right shrink-0">
                     <span className={`badge text-[9px] px-1.5 py-0.5 ${alert.level === "high" ? "badge-red" : "badge-orange"}`}>
-                      {alert.score}
+                      {alert.score}%
                     </span>
                   </div>
                 </div>
               ))}
             </div>
             <Link to="/analytics" className="btn btn-primary w-full mt-3 text-xs py-2">
-              <Zap size={13} /> Run Global AI Analysis
+              <Zap size={13} /> Open Analytics
             </Link>
           </GlassCard>
 
@@ -309,6 +342,11 @@ export const DashboardPage: React.FC = () => {
               <h3 className="section-title text-sm">Recent Activity</h3>
             </div>
             <div className="space-y-3">
+              {recentActivity.length === 0 && (
+                <p className="py-3 text-center text-xs italic" style={{ color: "var(--color-text-muted)" }}>
+                  Nothing has happened in your classes yet.
+                </p>
+              )}
               {recentActivity.map((act: any, i: number) => {
                 const Icon = iconMap[act.icon] || Activity;
                 return (
@@ -332,23 +370,77 @@ export const DashboardPage: React.FC = () => {
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
         <GlassCard padding="sm">
           <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2"><CheckCircle2 size={15} className="text-emerald-600" /><h3 className="section-title text-sm">Waiting for Your Marks</h3></div>
+            <span className="text-xs font-bold" style={{ color: markingQueue.total ? "var(--color-brand-blue)" : "var(--color-text-muted)" }}>{markingQueue.total}</span>
+          </div>
+          <div className="space-y-2">
+            {markingQueue.items.length === 0 ? <p className="py-4 text-center text-xs italic text-muted-foreground">Nothing is waiting to be marked.</p> : markingQueue.items.map((item: any) => (
+              <Link key={item.assignmentId} to={`/classrooms/${item.courseId}`} className="flex items-center justify-between gap-2 rounded-lg border p-2.5 hover:bg-slate-50" style={{ borderColor: "var(--color-border)" }}>
+                <span className="min-w-0"><span className="block truncate text-xs font-semibold">{item.title}</span><span className="text-[10px] text-muted-foreground">{item.courseCode}</span></span>
+                <span className="badge badge-orange text-[9px]">{item.waiting} to mark</span>
+              </Link>
+            ))}
+          </div>
+        </GlassCard>
+
+        <GlassCard padding="sm">
+          <div className="mb-3 flex items-center gap-2"><Clock size={15} className="text-blue-600" /><h3 className="section-title text-sm">Due This Week</h3></div>
+          <div className="space-y-2">
+            {dueSoon.length === 0 ? <p className="py-4 text-center text-xs italic text-muted-foreground">No assignments are due in the next 7 days.</p> : dueSoon.map((item: any) => (
+              <Link key={item.assignmentId} to={`/classrooms/${item.courseId}`} className="block rounded-lg border p-2.5 hover:bg-slate-50" style={{ borderColor: "var(--color-border)" }}>
+                <p className="truncate text-xs font-semibold">{item.title}</p>
+                <p className="text-[10px] text-muted-foreground">
+                  {item.courseCode} · {item.dueIsDateOnly ? new Date(item.dueAt).toLocaleDateString(undefined, { weekday: "short", day: "numeric", month: "short" }) : new Date(item.dueAt).toLocaleString(undefined, { weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit" })}
+                </p>
+                <p className="mt-1 text-[10px] font-semibold" style={{ color: "var(--color-brand-blue)" }}>{item.handedIn} of {item.enrolled} handed in</p>
+              </Link>
+            ))}
+          </div>
+        </GlassCard>
+
+        <GlassCard padding="sm">
+          <div className="mb-3 flex items-center justify-between">
+            <div className="flex items-center gap-2"><BarChart2 size={15} className="text-blue-600" /><h3 className="section-title text-sm">Exam Results</h3></div>
+            <Link to="/exams" className="text-[10px] font-semibold text-blue-600">View All →</Link>
+          </div>
+          <div className="space-y-2">
+            {examResults.length === 0 ? <p className="py-4 text-center text-xs italic text-muted-foreground">No exams yet.</p> : examResults.map((exam: any) => (
+              <Link key={exam.examId} to="/exams" className="block rounded-lg border p-2.5 hover:bg-slate-50" style={{ borderColor: "var(--color-border)" }}>
+                <p className="truncate text-xs font-semibold">{exam.title}</p>
+                <p className="text-[10px] text-muted-foreground">{exam.courseCode} · {exam.finished} finished · {exam.average == null ? "no average yet" : `average ${exam.average}%`}</p>
+                {exam.flagged > 0 && <p className="mt-1 text-[10px] font-semibold text-red-600">{exam.flagged} flagged for leaving the exam</p>}
+              </Link>
+            ))}
+          </div>
+        </GlassCard>
+      </div>
+
+      <div className="grid grid-cols-1 gap-6 xl:grid-cols-3">
+        {appointmentsOn && (
+        <GlassCard padding="sm">
+          <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2"><Calendar size={15} className="text-amber-600" /><h3 className="section-title text-sm">Pending Appointments</h3></div>
             <Link to="/appointments" className="text-[10px] font-semibold text-blue-600">View All →</Link>
           </div>
           <div className="space-y-2">
+            {appointmentError && (
+              <p className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-[11px] font-semibold text-red-700" role="alert">{appointmentError}</p>
+            )}
             {pendingAppointments.length === 0 ? <p className="py-4 text-center text-xs italic text-muted-foreground">No pending requests.</p> : pendingAppointments.slice(0, 3).map((appointment: any) => (
               <div key={appointment.id} className="rounded-lg border p-2.5" style={{ borderColor: "var(--color-border)" }}>
                 <p className="truncate text-xs font-semibold">{appointment.studentName}</p>
                 <p className="truncate text-[10px] text-muted-foreground">{appointment.agenda} · {appointment.timeSlot || "Time pending"}</p>
                 <div className="mt-2 flex gap-2">
-                  <button onClick={() => void updateAppointment(appointment.id, "approved")} className="btn btn-primary flex-1 py-1 text-[10px]">Approve</button>
-                  <button onClick={() => void updateAppointment(appointment.id, "rejected")} className="btn btn-outline flex-1 py-1 text-[10px]"><XCircle size={12} /> Reject</button>
+                  <button onClick={() => void updateAppointment(appointment.id, "approved")} disabled={busyAppointment !== null} aria-label={`Approve the request from ${appointment.studentName}`} className="btn btn-primary flex-1 py-1 text-[10px] disabled:opacity-50">{busyAppointment === appointment.id ? "Saving..." : "Approve"}</button>
+                  <button onClick={() => void updateAppointment(appointment.id, "rejected")} disabled={busyAppointment !== null} aria-label={`Reject the request from ${appointment.studentName}`} className="btn btn-outline flex-1 py-1 text-[10px] disabled:opacity-50"><XCircle size={12} /> Reject</button>
                 </div>
               </div>
             ))}
           </div>
         </GlassCard>
+        )}
 
+        {reportsOn && (
         <GlassCard padding="sm">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2"><FileText size={15} className="text-blue-600" /><h3 className="section-title text-sm">Recent Reports</h3></div>
@@ -363,7 +455,9 @@ export const DashboardPage: React.FC = () => {
             ))}
           </div>
         </GlassCard>
+        )}
 
+        {mailOn && (
         <GlassCard padding="sm">
           <div className="mb-3 flex items-center justify-between">
             <div className="flex items-center gap-2"><Mail size={15} className="text-indigo-600" /><h3 className="section-title text-sm">Mail Activity</h3></div>
@@ -373,17 +467,18 @@ export const DashboardPage: React.FC = () => {
           <p className="text-xs text-muted-foreground">emails sent this week</p>
           <p className="mt-3 text-[10px] text-muted-foreground">Last sent: {mailStats.lastSentAt ? new Date(mailStats.lastSentAt).toLocaleString() : "No mail history"}</p>
         </GlassCard>
+        )}
 
         <GlassCard padding="sm" className="xl:col-span-2">
           <div className="mb-3 flex items-center justify-between">
-            <div className="flex items-center gap-2"><ClipboardList size={15} className="text-purple-600" /><h3 className="section-title text-sm">Upcoming Exams</h3></div>
+            <div className="flex items-center gap-2"><ClipboardList size={15} className="text-blue-600" /><h3 className="section-title text-sm">Recent Exams</h3></div>
             <Link to="/exams" className="text-[10px] font-semibold text-blue-600">View All →</Link>
           </div>
           <div className="flex gap-3 overflow-x-auto pb-1">
-            {upcomingExams.length === 0 ? <p className="py-4 text-xs italic text-muted-foreground">No upcoming exams.</p> : upcomingExams.map((exam: any) => (
+            {upcomingExams.length === 0 ? <p className="py-4 text-xs italic text-muted-foreground">No exams yet.</p> : upcomingExams.map((exam: any) => (
               <Link to="/exams" key={exam.id} className="min-w-[180px] rounded-xl border p-3 hover:bg-slate-50" style={{ borderColor: "var(--color-border)" }}>
                 <p className="truncate text-sm font-bold">{exam.title}</p>
-                <p className="mt-1 text-[10px] text-muted-foreground">{exam.scheduledAt ? new Date(exam.scheduledAt).toLocaleDateString() : "Date pending"}</p>
+                <p className="mt-1 text-[10px] text-muted-foreground">{exam.scheduledAt ? `Created ${new Date(exam.scheduledAt).toLocaleDateString()}` : ""}</p>
                 <span className="mt-2 inline-block badge badge-blue text-[9px]">{exam.status}</span>
               </Link>
             ))}
@@ -395,8 +490,8 @@ export const DashboardPage: React.FC = () => {
             <div className="flex items-center gap-2"><BarChart2 size={15} className="text-emerald-600" /><h3 className="section-title text-sm">Engagement Health</h3></div>
             <Link to="/analytics" className="text-[10px] font-semibold text-blue-600">View All →</Link>
           </div>
-          <div className="mb-2 flex items-end justify-between"><span className="text-3xl font-black">{engagementSnapshot.avgScore}%</span><span className="text-xs text-muted-foreground">avg score</span></div>
-          <div className="h-2 rounded-full bg-slate-200"><div className="h-2 rounded-full bg-emerald-500" style={{ width: `${Math.min(100, engagementSnapshot.avgScore)}%` }} /></div>
+          <div className="mb-2 flex items-end justify-between"><span className="text-3xl font-black">{engagementSnapshot.avgScore == null ? "Not recorded" : `${engagementSnapshot.avgScore}%`}</span><span className="text-xs text-muted-foreground">avg score</span></div>
+          <div className="h-2 rounded-full bg-slate-200"><div className="h-2 rounded-full bg-emerald-500" style={{ width: `${Math.min(100, engagementSnapshot.avgScore ?? 0)}%` }} /></div>
           <p className="mt-3 text-xs text-muted-foreground">{engagementSnapshot.atRiskCount} at-risk of {engagementSnapshot.studentCount} students · {calendarEventsThisWeek} calendar events this week</p>
         </GlassCard>
       </div>

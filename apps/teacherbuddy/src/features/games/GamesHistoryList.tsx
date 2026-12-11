@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from "react";
 import { GlassCard } from "../../shared/components/GlassCard";
-import { Trash2, Play, History, Loader2 } from "lucide-react";
+import { Trash2, Play, History, Loader2, BarChart3 } from "lucide-react";
+import { useNavigate } from "react-router-dom";
 import { motion } from "framer-motion";
 
-const API_BASE_URL = import.meta.env.VITE_API_URL || "http://localhost:8000";
 
+
+import { API_BASE_URL, authHeaders } from "../../shared/utils/apiConfig";
 interface GameSession {
   id: string | number;
   type: "chain-answer" | "wordcloud" | "quiz" | "quiz-template";
@@ -24,6 +26,8 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
   const [sessions, setSessions] = useState<GameSession[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const navigate = useNavigate();
 
   const fetchSessions = async () => {
     setLoading(true);
@@ -33,7 +37,7 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
 
       // Fetch Quizzes (Drafts and Templates)
       try {
-        const qzRes = await fetch(`${API_BASE_URL}/quizzes/`);
+        const qzRes = await fetch(`${API_BASE_URL}/quizzes/`, { headers: authHeaders() });
         if (qzRes.ok) {
           const qzData = await qzRes.json();
           qzData.forEach((quiz: any) => {
@@ -58,7 +62,7 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
           const caData = await caRes.json();
           caData.forEach((game: any) => {
             results.push({
-              id: game.id,
+              id: game.session_id, // chain games are opened and deleted by their session id
               type: "chain-answer",
               title: game.name || "Chain Answer Game",
               status: game.status,
@@ -91,7 +95,7 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
 
       // Fetch Quiz sessions (Active games)
       try {
-        const qRes = await fetch(`${API_BASE_URL}/quizzes/sessions`);
+        const qRes = await fetch(`${API_BASE_URL}/quizzes/sessions`, { headers: authHeaders() });
         if (qRes.ok) {
           const qData = await qRes.json();
           qData.forEach((game: any) => {
@@ -135,29 +139,29 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
         endpoint = `${API_BASE_URL}/quizzes/${id}`;
       }
 
-      const res = await fetch(endpoint, { method: "DELETE" });
+      const res = await fetch(endpoint, { method: "DELETE", headers: authHeaders() });
       if (res.ok) {
+        setNotice("");
         setSessions((prev) => prev.filter((s) => s.id !== id || s.type !== type));
       } else {
-        alert("Failed to delete.");
+        const body = await res.json().catch(() => ({}));
+        setNotice(body.detail || "Could not delete that item.");
       }
     } catch (err) {
       console.error(err);
-      alert("Error deleting.");
+      setNotice("Could not delete that item. Check your connection.");
     }
   };
 
   const handlePlayTemplate = async (quizId: number) => {
+    setNotice("");
     try {
-      const res = await fetch(`${API_BASE_URL}/quizzes/${quizId}/session`, {
-        method: "POST"
-      });
-      if (res.ok) {
-        const session = await res.json();
-        onRejoinGame("quiz", quizId, session.pin);
-      }
-    } catch (err) {
-      console.error("Failed to start session", err);
+      const res = await fetch(`${API_BASE_URL}/quizzes/${quizId}/session`, { method: "POST", headers: authHeaders() });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.pin) onRejoinGame("quiz", quizId, data.pin);
+      else setNotice(data?.detail || "The game could not be started.");
+    } catch {
+      setNotice("Could not reach the server. Check your connection and try again.");
     }
   };
 
@@ -184,6 +188,7 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
 
   return (
     <div className="space-y-4">
+      {notice && <p className="rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-700" role="alert">{notice}</p>}
       {sessions.map((session, idx) => (
         <motion.div
           initial={{ opacity: 0, y: 10 }}
@@ -219,7 +224,7 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
                 {session.created_at && ` • Created ${new Date(session.created_at).toLocaleDateString()}`}
               </p>
             </div>
-            
+
             <div className="flex items-center gap-2 ml-4">
               {session.type === "quiz-template" ? (
                 <>
@@ -237,12 +242,25 @@ export const GamesHistoryList: React.FC<GamesHistoryListProps> = ({ onRejoinGame
                   </button>
                 </>
               ) : (
-                <button
-                  onClick={() => onRejoinGame(session.type, session.id, session.session_id || session.pin || "")}
-                  className="px-4 py-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-xs font-bold shadow-sm flex items-center gap-1.5"
-                >
-                  <Play size={12} fill="currentColor" /> Open
-                </button>
+                <>
+                  {session.type === "quiz" && (
+                    <button
+                      onClick={() => navigate(`/games/quiz/report/${session.pin}`)}
+                      className="px-3 py-1.5 rounded-lg bg-gray-100 text-gray-700 hover:bg-gray-200 transition-colors text-xs font-bold flex items-center gap-1.5"
+                    >
+                      <BarChart3 size={12} /> Results
+                    </button>
+                  )}
+                  {/* A finished quiz has nothing left to run; its results are the thing to open. */}
+                  {!(session.type === "quiz" && session.status === "completed") && (
+                    <button
+                      onClick={() => onRejoinGame(session.type, session.id, session.session_id || session.pin || "")}
+                      className="px-4 py-1.5 rounded-lg bg-green-600 text-white hover:bg-green-700 transition-all text-xs font-bold shadow-sm flex items-center gap-1.5"
+                    >
+                      <Play size={12} fill="currentColor" /> Open
+                    </button>
+                  )}
+                </>
               )}
               <button
                 onClick={() => handleDelete(session.type, session.id)}

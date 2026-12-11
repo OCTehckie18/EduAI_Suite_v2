@@ -1,3 +1,4 @@
+import { GradeTag, useRules } from "../../shared/university";
 import React, { useState, useEffect } from "react";
 import {
   ClipboardList, Clock, Users, Plus, CheckCircle2, AlertCircle,
@@ -15,19 +16,30 @@ import { getGreeting, getFormattedDate } from "../../shared/utils/dateUtils";
 type ExamView = "list" | "take" | "review";
 
 const statusStyle: Record<string, { color: string; bg: string; label: string }> = {
-  upcoming: { color: "#264796", bg: "rgba(38,71,150,0.1)", label: "Upcoming" },
+  upcoming: { color: "var(--color-brand-blue)", bg: "color-mix(in srgb, var(--color-brand-blue) 10%, transparent)", label: "Upcoming" },
   ongoing: { color: "#d97706", bg: "rgba(217,119,6,0.1)", label: "Ongoing" },
   completed: { color: "#16a34a", bg: "rgba(22,163,74,0.1)", label: "Completed" },
-  published: { color: "#264796", bg: "rgba(38,71,150,0.1)", label: "Live" },
+  closed: { color: "#b45309", bg: "rgba(180,83,9,0.1)", label: "Closed" },
+  published: { color: "var(--color-brand-blue)", bg: "color-mix(in srgb, var(--color-brand-blue) 10%, transparent)", label: "Live" },
   draft: { color: "#64748b", bg: "rgba(100,116,139,0.1)", label: "Draft" },
 };
 
 export const ExamsPage: React.FC = () => {
   const navigate = useNavigate();
   const { user: authUser, logout } = useAuthStore();
+  // The university may keep resets for its administration (Master Admin > Rules).
+  const resetByAdmins = useRules().exam.reset_by === "admins";
+  const canReset = !resetByAdmins || /admin/i.test(String(authUser?.role ?? ""));
   const [examsList, setExamsList] = useState<any[]>([]);
   const [selectedExam, setSelectedExam] = useState<any>(null);
-  const [activeTab, setActiveTab] = useState<"overview" | "take" | "review">("overview");
+  const [activeTab, setActiveTab] = useState<"overview" | "review" | "resets">("overview");
+  const [resets, setResets] = useState<any[]>([]);
+  const [resetTarget, setResetTarget] = useState<any>(null);
+  const [resetReason, setResetReason] = useState("");
+  const [resetUntil, setResetUntil] = useState("");
+  const [resetError, setResetError] = useState("");
+  const [resetting, setResetting] = useState(false);
+  const [notice, setNotice] = useState("");
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showCreator, setShowCreator] = useState(false);
@@ -36,7 +48,7 @@ export const ExamsPage: React.FC = () => {
   const [loadingAttempts, setLoadingAttempts] = useState(false);
   const [selectedAttempt, setSelectedAttempt] = useState<any>(null);
   const [loadingDetail, setLoadingDetail] = useState(false);
-  const [stats, setStats] = useState<any>({ total_exams: 0, submissions_today: 0, avg_completion: "0%", pending_ai_review: 0 });
+  const [stats, setStats] = useState<any>({ total_exams: null, submissions_today: null, avg_completion_rate: null });
 
   useEffect(() => {
     fetchExams();
@@ -49,12 +61,10 @@ export const ExamsPage: React.FC = () => {
       const response = await fetch(`${API_ENDPOINTS.EXAMS}/stats`, {
         headers: { "Authorization": `Bearer ${token}` }
       });
-      if (response.ok) {
-        const data = await response.json();
-        setStats(data);
-      }
-    } catch (err) {
-      console.error("Error fetching stats:", err);
+      // On failure the cards say "Not available" rather than showing made-up zeros.
+      setStats(response.ok ? await response.json() : { total_exams: null, submissions_today: null, avg_completion_rate: null });
+    } catch {
+      setStats({ total_exams: null, submissions_today: null, avg_completion_rate: null });
     }
   };
 
@@ -73,9 +83,7 @@ export const ExamsPage: React.FC = () => {
       if (!response.ok) throw new Error(`Fetch failed: ${response.status} ${response.statusText}`);
       const data = await response.json();
       setExamsList(data);
-      if (data.length > 0 && !selectedExam) {
-        setSelectedExam(data[0]);
-      }
+      setSelectedExam((current: any) => (current ? data.find((e: any) => e.id === current.id) ?? data[0] ?? null : data[0] ?? null));
     } catch (err: any) {
       console.error("Error fetching exams:", err);
       setError(err.message === "Session expired. Please log out and log back in." ? err.message : (err.name === 'TimeoutError' ? "Request timed out. Is the backend running?" : "Failed to load exams. Please refresh."));
@@ -100,106 +108,129 @@ export const ExamsPage: React.FC = () => {
         body: JSON.stringify(examData),
       });
       if (response.ok) {
+        const saved = await response.json().catch(() => null);
         setShowCreator(false);
         setEditingExam(null);
-        fetchExams();
+        await fetchExams();
+        if (saved?.id) setSelectedExam(saved);
+        setActiveTab("overview");
+        void fetchStats();
         return true;
       }
+      // Pass the server's reason back so the creator can show it (for example "questions are locked").
+      const body = await response.json().catch(() => ({}));
+      return body.detail || body.error?.message || "Failed to save the exam.";
     } catch (err) {
       console.error("Save failed", err);
     }
-    return false;
+    return "Failed to save the exam. Check your connection and try again.";
+  };
+
+  const changeStatus = async (status: "draft" | "published" | "closed") => {
+    if (!selectedExam) return;
+    try {
+      const token = localStorage.getItem("token");
+      // Only the status is sent, so the questions (which may already have answers) are never touched.
+      const response = await fetch(`${API_ENDPOINTS.EXAMS}/${selectedExam.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json", "Authorization": `Bearer ${token}` },
+        body: JSON.stringify({ status }),
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setNotice(body.detail || "Could not change the exam status.");
+        return;
+      }
+      setNotice("");
+      setExamsList(prev => prev.map(e => e.id === body.id ? body : e));
+      setSelectedExam(body);
+      void fetchStats();
+    } catch (err) {
+      console.error("Status change failed", err);
+      setNotice("Could not change the exam status. Check your connection.");
+    }
   };
 
   const handleDeleteExam = async (id: number) => {
-    if (!window.confirm("Are you sure you want to delete this exam? This action cannot be undone.")) return;
+    const exam = examsList.find((e) => e.id === id);
+    const hasAttempts = !!exam?.attempts?.length;
+    const warning = hasAttempts
+      ? "Students have already attempted this exam. Deleting it also deletes their attempts and scores. This cannot be undone. Delete anyway?"
+      : "Are you sure you want to delete this exam? This action cannot be undone.";
+    if (!window.confirm(warning)) return;
     try {
       const token = localStorage.getItem("token");
       const response = await fetch(`${API_ENDPOINTS.EXAMS}/${id}`, {
         method: "DELETE",
         headers: { "Authorization": `Bearer ${token}` }
       });
-      if (response.ok) {
-        setExamsList(prev => prev.filter(e => e.id !== id));
-        if (selectedExam?.id === id) setSelectedExam(null);
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({}));
+        setNotice(body.detail || "Could not delete the exam.");
+        return;
       }
+      setNotice("");
+      setExamsList(prev => prev.filter(e => e.id !== id));
+      if (selectedExam?.id === id) setSelectedExam(null);
+      void fetchStats();
     } catch (err) {
       console.error("Delete failed", err);
+      setNotice("Could not delete the exam. Check your connection.");
     }
   };
 
-  const handleExportStats = () => {
+  const handleExportStats = async () => {
     if (!selectedExam) return;
+    let rowsSource: any[] = attempts;
+    try {
+      // Always load fresh attempts, so the export works without visiting the Review tab first.
+      const token = localStorage.getItem("token");
+      const response = await fetch(`${API_ENDPOINTS.EXAMS}/${selectedExam.id}/attempts`, { headers: { "Authorization": `Bearer ${token}` } });
+      if (!response.ok) throw new Error("Could not load the attempts.");
+      rowsSource = await response.json();
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : "Could not export the results.");
+      return;
+    }
+    if (rowsSource.length === 0) {
+      setNotice("No one has attempted this exam yet, so there is nothing to export.");
+      return;
+    }
+    setNotice("");
 
-    // Prepare CSV content
-    const headers = ["Student Name", "Email", "Score", "Finished Date", "Status"];
-    const rows = attempts.map(a => [
+    // Quote every cell, and defuse anything a spreadsheet would run as a formula.
+    const cell = (value: unknown) => {
+      let text = value == null ? "" : String(value);
+      if (/^[=+\-@\t\r]/.test(text)) text = `'${text}`;
+      return `"${text.replace(/"/g, '""')}"`;
+    };
+    const headers = ["Student Name", "Email", "Score (%)", "Points", "Finished", "Status", "Flag reason"];
+    const rows = rowsSource.map((a: any) => [
       a.student_name,
       a.student_email,
-      a.score,
-      a.end_time ? new Date(a.end_time).toLocaleDateString() : "N/A",
-      a.status
+      a.status === "submitted" || a.status === "flagged" ? a.score : "",
+      a.status === "submitted" && a.total_points != null ? `${a.earned_points} / ${a.total_points}` : "",
+      a.end_time ? new Date(a.end_time).toLocaleString() : "",
+      a.status,
+      a.flag_reason || "",
     ]);
-
-    const csvContent = [
-      headers.join(","),
-      ...rows.map(r => r.join(","))
-    ].join("\n");
+    const csvContent = [headers, ...rows].map((r) => r.map(cell).join(",")).join("\n");
 
     const blob = new Blob([csvContent], { type: "text/csv;charset=utf-8;" });
     const link = document.createElement("a");
     const url = URL.createObjectURL(blob);
     link.setAttribute("href", url);
-    link.setAttribute("download", `${selectedExam.title}_stats.csv`);
+    link.setAttribute("download", `${selectedExam.title}_results.csv`);
     link.style.visibility = "hidden";
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
   };
 
-  const handlePublishExam = async () => {
-    if (!selectedExam) return;
-    try {
-      const token = localStorage.getItem("token");
-      const response = await fetch(`${API_ENDPOINTS.EXAMS}/${selectedExam.id}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ ...selectedExam, status: "published" }),
-      });
-      if (response.ok) {
-        const updated = await response.json();
-        setExamsList(prev => prev.map(e => e.id === updated.id ? updated : e));
-        setSelectedExam(updated);
-      }
-    } catch (err) {
-      console.error("Publish failed", err);
-    }
-  };
+  const handlePublishExam = () => changeStatus("published");
 
-  const handleUnpublishExam = async () => {
-    if (!selectedExam) return;
-    try {
-      const token = localStorage.getItem("token");
-      const response = await fetch(`${API_ENDPOINTS.EXAMS}/${selectedExam.id}`, {
-        method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "Authorization": `Bearer ${token}`
-        },
-        body: JSON.stringify({ ...selectedExam, status: "draft" }),
-      });
-      if (response.ok) {
-        const updated = await response.json();
-        setExamsList(prev => prev.map(e => e.id === updated.id ? updated : e));
-        setSelectedExam(updated);
-      }
-    } catch (err) {
-      console.error("Unpublish failed", err);
-    }
-  };
+  const handleUnpublishExam = () => changeStatus("draft");
 
   const openEditCreator = (exam: any) => {
     setEditingExam(exam);
@@ -213,11 +244,13 @@ export const ExamsPage: React.FC = () => {
       const response = await fetch(`${API_ENDPOINTS.EXAMS}/${examId}/attempts`, {
         headers: { "Authorization": `Bearer ${token}` }
       });
-      if (!response.ok) throw new Error("Failed to fetch attempts");
+      if (!response.ok) throw new Error("Could not load the submissions.");
       const data = await response.json();
       setAttempts(data);
     } catch (err) {
       console.error("Error fetching attempts:", err);
+      setAttempts([]);
+      setNotice(err instanceof Error ? err.message : "Could not load the submissions.");
     } finally {
       setLoadingAttempts(false);
     }
@@ -230,13 +263,51 @@ export const ExamsPage: React.FC = () => {
       const response = await fetch(`${API_ENDPOINTS.EXAMS}/${examId}/attempts/${attemptId}`, {
         headers: { "Authorization": `Bearer ${token}` }
       });
-      if (!response.ok) throw new Error("Failed to fetch attempt details");
+      if (!response.ok) throw new Error("Could not open that answer sheet.");
       const data = await response.json();
       setSelectedAttempt(data);
     } catch (err) {
       console.error("Error fetching attempt details:", err);
+      setNotice(err instanceof Error ? err.message : "Could not open that answer sheet.");
     } finally {
       setLoadingDetail(false);
+    }
+  };
+
+  const fetchResets = async (examId: number) => {
+    try {
+      const response = await fetch(`${API_ENDPOINTS.EXAMS}/${examId}/resets`, { headers: { Authorization: `Bearer ${localStorage.getItem("token")}` } });
+      if (!response.ok) throw new Error("Could not load the reset history.");
+      setResets(await response.json());
+    } catch (err) {
+      setResets([]);
+      setNotice(err instanceof Error ? err.message : "Could not load the reset history.");
+    }
+  };
+
+  const submitReset = async () => {
+    if (!resetTarget || !selectedExam) return;
+    setResetError("");
+    if (!resetReason.trim()) { setResetError("Give a reason. It is kept with the exam record."); return; }
+    setResetting(true);
+    try {
+      const response = await fetch(`${API_ENDPOINTS.EXAMS}/${selectedExam.id}/attempts/${resetTarget.id}/reset`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${localStorage.getItem("token")}` },
+        body: JSON.stringify({ reason: resetReason.trim(), allowed_until: resetUntil ? new Date(resetUntil).toISOString() : null }),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.detail || "Could not reset the attempt.");
+      setNotice(`${resetTarget.student_name || "The student"}'s attempt was reset. They can take the exam again with a new set of questions.`);
+      setResetTarget(null);
+      setResetReason("");
+      setResetUntil("");
+      await fetchAttempts(selectedExam.id);
+      await fetchResets(selectedExam.id);
+    } catch (err) {
+      setResetError(err instanceof Error ? err.message : "Could not reset the attempt.");
+    } finally {
+      setResetting(false);
     }
   };
 
@@ -244,17 +315,20 @@ export const ExamsPage: React.FC = () => {
     if (selectedExam && activeTab === "review") {
       fetchAttempts(selectedExam.id);
     }
+    if (selectedExam && activeTab === "resets") {
+      fetchResets(selectedExam.id);
+    }
   }, [selectedExam, activeTab]);
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
           <h1 className="text-2xl font-bold" style={{ color: "var(--color-text-primary)" }}>
             {getGreeting()}, {authUser?.name || "Professor"}
           </h1>
           <p className="text-sm mt-1" style={{ color: "var(--color-text-muted)" }}>
-            {getFormattedDate()} — Manage and track your examinations.
+            {getFormattedDate()}. Manage and track your examinations.
           </p>
         </div>
         <button onClick={() => { setEditingExam(null); setShowCreator(true); }} className="btn btn-primary text-sm">
@@ -273,13 +347,13 @@ export const ExamsPage: React.FC = () => {
       {/* Stats */}
       <div className="grid grid-cols-2 md:grid-cols-3 gap-4">
         {[
-          { label: "Total Exams", value: String(stats.total_exams), icon: ClipboardList, color: "#264796" },
-          { label: "Submissions Today", value: String(stats.submissions_today), icon: CheckCircle2, color: "#16a34a" },
-          { label: "Avg Completion", value: stats.avg_completion, icon: Users, color: "#7c3aed" },
+          { label: "Total Exams", value: stats.total_exams == null ? "Not available" : String(stats.total_exams), icon: ClipboardList, color: "var(--color-brand-blue)" },
+          { label: "Submissions Today", value: stats.submissions_today == null ? "Not available" : String(stats.submissions_today), icon: CheckCircle2, color: "#16a34a" },
+          { label: "Completion Rate", value: stats.avg_completion_rate == null ? "Not available" : `${stats.avg_completion_rate}%`, icon: Users, color: "var(--color-brand-accent)" },
         ].map(s => (
           <GlassCard key={s.label} padding="sm" className="flex items-center gap-3">
             <div className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
-              style={{ background: `${s.color}18` }}>
+              style={{ background: `color-mix(in srgb, ${s.color} 9%, transparent)` }}>
               <s.icon size={19} style={{ color: s.color }} />
             </div>
             <div>
@@ -312,14 +386,14 @@ export const ExamsPage: React.FC = () => {
               return (
                 <div
                   key={exam.id}
-                  onClick={() => setSelectedExam(exam)}
-                  className={`glass-card p-4 cursor-pointer transition-all hover:shadow-md border-l-4 ${selectedExam?.id === exam.id ? "border-l-[#264796] shadow-lg" : "border-l-transparent"
+                  onClick={() => { setSelectedExam(exam); setAttempts([]); setNotice(""); }}
+                  className={`glass-card p-4 cursor-pointer transition-all hover:shadow-md border-l-4 ${selectedExam?.id === exam.id ? "border-l-brand-blue shadow-lg" : "border-l-transparent"
                     }`}
                 >
                   <div className="flex items-start justify-between gap-2 mb-2">
                     <div className="min-w-0">
                       <p className="font-semibold text-sm leading-snug" style={{ color: "var(--color-text-primary)" }}>{exam.title}</p>
-                      <p className="text-[11px] mt-0.5" style={{ color: "var(--color-text-muted)" }}>Course {exam.course_id}</p>
+                      <p className="text-[11px] mt-0.5" style={{ color: "var(--color-text-muted)" }}>{exam.course_code ? `${exam.course_code} · ${exam.course_name}` : `Course ${exam.course_id}`}</p>
                     </div>
                     <span className="badge shrink-0 text-[9px] px-2 py-0.5" style={{ color: s.color, background: s.bg }}>
                       {s.label}
@@ -350,7 +424,7 @@ export const ExamsPage: React.FC = () => {
                           MCQ
                         </span>
                         <span className="badge text-[9px] px-2" style={{ background: "rgba(255,255,255,0.2)", color: "white" }}>
-                          Course {selectedExam.course_id}
+                          {selectedExam.course_code ? `${selectedExam.course_code} · ${selectedExam.course_name}` : `Course ${selectedExam.course_id}`}
                         </span>
                       </div>
                       <h2 className="text-lg font-bold">{selectedExam.title}</h2>
@@ -379,17 +453,23 @@ export const ExamsPage: React.FC = () => {
                 </div>
 
                 {/* Tabs */}
-                <div className="flex border-b" style={{ borderColor: "rgba(38,71,150,0.1)" }}>
-                  {(["overview", "take", "review"] as const).map(tab => (
+                <div className="flex border-b" style={{ borderColor: "color-mix(in srgb, var(--color-brand-blue) 10%, transparent)" }}>
+                  {(["overview", "review", "resets"] as const).map(tab => (
                     <button key={tab} onClick={() => setActiveTab(tab)}
-                      className={`px-5 py-3.5 text-sm font-semibold capitalize transition-colors flex items-center gap-1.5 ${activeTab === tab ? "border-b-2 border-[#264796] text-[#264796]" : "text-slate-400 hover:text-slate-600"
+                      className={`px-5 py-3.5 text-sm font-semibold capitalize transition-colors flex items-center gap-1.5 ${activeTab === tab ? "border-b-2 border-brand-blue text-brand-blue" : "text-slate-400 hover:text-slate-600"
                         }`}>
-                      {tab === "take" && <Play size={13} />}
                       {tab === "review" && <Eye size={13} />}
-                      {tab}
+                      {tab === "resets" ? "Reset history" : tab}
                     </button>
                   ))}
                 </div>
+
+                {notice && (
+                  <div className="mx-5 mt-4 p-3 rounded-xl bg-red-50 border border-red-100 text-red-700 text-xs font-semibold flex items-start justify-between gap-3">
+                    <span>{notice}</span>
+                    <button onClick={() => setNotice("")} aria-label="Dismiss" className="text-red-400 hover:text-red-600"><X size={12} /></button>
+                  </div>
+                )}
 
                 <div className="p-5">
                   {/* Overview */}
@@ -403,42 +483,39 @@ export const ExamsPage: React.FC = () => {
                           { label: "Randomized", value: selectedExam.randomize_questions ? "Yes" : "No" },
                         ].map(item => (
                           <div key={item.label} className="p-3 rounded-xl text-center"
-                            style={{ background: "rgba(38,71,150,0.05)", border: "1px solid rgba(38,71,150,0.1)" }}>
+                            style={{ background: "color-mix(in srgb, var(--color-brand-blue) 5%, transparent)", border: "1px solid color-mix(in srgb, var(--color-brand-blue) 10%, transparent)" }}>
                             <p className="text-xl font-bold" style={{ color: "var(--color-brand-blue)" }}>{item.value}</p>
                             <p className="text-xs mt-0.5" style={{ color: "var(--color-text-muted)" }}>{item.label}</p>
                           </div>
                         ))}
                       </div>
-                      <div className="flex gap-3">
-                        {selectedExam.status === "draft" ? (
+                      <div className="flex flex-wrap gap-3">
+                        {selectedExam.status === "published" ? (
                           <>
-                            <button onClick={handlePublishExam} className="btn btn-primary flex-1 text-sm bg-green-600 hover:bg-green-700 border-green-600">
-                              <CheckCircle2 size={14} /> Publish Now
+                            <button onClick={() => changeStatus("closed")} className="btn btn-primary flex-1 text-sm bg-amber-600 hover:bg-amber-700 border-amber-600">
+                              <X size={14} /> Close Exam
                             </button>
-                            <button onClick={() => openEditCreator(selectedExam)} className="btn btn-outline flex-1 text-sm">
-                              <Settings size={14} /> Edit Exam
+                            <button onClick={handleUnpublishExam} className="btn btn-outline flex-1 text-sm">
+                              Unpublish
                             </button>
                           </>
                         ) : (
-                          <>
-                            <button onClick={handleUnpublishExam} className="btn btn-primary flex-1 text-sm bg-orange-600 hover:bg-orange-700 border-orange-600">
-                              <X size={14} /> Unpublish
-                            </button>
-                            <button onClick={handleExportStats} className="btn btn-outline text-sm flex-1">
-                              <FileText size={14} /> Export Stats
-                            </button>
-                          </>
+                          <button onClick={handlePublishExam} className="btn btn-primary flex-1 text-sm bg-green-600 hover:bg-green-700 border-green-600">
+                            <CheckCircle2 size={14} /> {selectedExam.status === "closed" ? "Reopen Exam" : "Publish Now"}
+                          </button>
                         )}
+                        <button onClick={() => openEditCreator(selectedExam)} className="btn btn-outline flex-1 text-sm">
+                          <Settings size={14} /> Edit Exam
+                        </button>
+                        <button onClick={() => void handleExportStats()} className="btn btn-outline text-sm flex-1">
+                          <FileText size={14} /> Export Results
+                        </button>
                       </div>
-                    </div>
-                  )}
-
-                  {/* Take Exam (Student View) */}
-                  {activeTab === "take" && (
-                    <div className="space-y-5">
-                      <div className="p-10 text-center text-slate-400">
-                        Take exam preview not yet implemented for teacher view.
-                      </div>
+                      <p className="text-[11px] text-slate-400">
+                        {selectedExam.status === "draft" && "Students cannot see this exam until you publish it."}
+                        {selectedExam.status === "published" && "Students in this class can take the exam now."}
+                        {selectedExam.status === "closed" && "Closed: students can no longer start it, and their results are kept."}
+                      </p>
                     </div>
                   )}
 
@@ -448,7 +525,7 @@ export const ExamsPage: React.FC = () => {
                       <div className="flex items-center justify-between mb-4">
                         <h3 className="text-sm font-bold text-slate-700 flex items-center gap-2">
                           <Users size={16} className="text-blue-600" />
-                          Student Submissions ({attempts.length})
+                          Student Submissions ({attempts.length}){attempts.some((a: any) => a.status === "pending_review") && <span className="ml-2 rounded-full bg-amber-100 px-2 py-0.5 text-[10px] font-bold text-amber-800">Needs marking ({attempts.filter((a: any) => a.status === "pending_review").length})</span>}
                         </h3>
                         <button onClick={() => fetchAttempts(selectedExam.id)} className="text-blue-600 text-xs hover:underline flex items-center gap-1">
                           <RefreshCw size={12} /> Refresh
@@ -476,6 +553,9 @@ export const ExamsPage: React.FC = () => {
                                 <div>
                                   <p className="font-semibold text-sm" style={{ color: "var(--color-text-primary)" }}>{attempt.student_name}</p>
                                   <p className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>{attempt.student_email}</p>
+                                  {attempt.status === "flagged" && (
+                                    <p className="text-[10px] font-semibold text-red-600 mt-0.5">{attempt.flag_reason || "Left the exam"}</p>
+                                  )}
                                 </div>
                               </div>
 
@@ -483,22 +563,29 @@ export const ExamsPage: React.FC = () => {
                                 <div className="text-center">
                                   <p className="text-xs font-bold uppercase tracking-widest text-slate-400 mb-0.5" style={{ fontSize: '9px' }}>Finished</p>
                                   <p className="text-xs font-semibold" style={{ color: "var(--color-text-secondary)" }}>
-                                    {attempt.end_time ? new Date(attempt.end_time.endsWith('Z') ? attempt.end_time : attempt.end_time + 'Z').toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : "-"}
+                                    {attempt.end_time ? new Date(attempt.end_time).toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : "-"}
                                   </p>
                                 </div>
                                 <div className="text-right">
                                   <p className="text-xs font-bold uppercase tracking-widest text-slate-400 mb-0.5" style={{ fontSize: '9px' }}>Score</p>
                                   <div className="flex items-center gap-1.5">
-                                    <span className="text-lg font-black text-blue-600">{attempt.score || 0}</span>
-                                    <span className="text-[10px] font-bold text-slate-400">pts</span>
+                                    <span className="text-lg font-black text-blue-600">{attempt.status === "flagged" ? "Flagged: cheating" : attempt.status === "expired" ? "Timed out" : attempt.status === "in_progress" ? "In progress" : attempt.status === "pending_review" ? "Needs marking" : <>{attempt.score ?? 0}%<GradeTag percent={attempt.score ?? 0} /></>}</span>
                                   </div>
                                 </div>
                                 <button
                                   onClick={() => fetchAttemptDetail(selectedExam.id, attempt.id)}
                                   className="px-3 py-1.5 bg-white border border-slate-200 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-slate-50 transition-colors"
                                 >
-                                  {loadingDetail && selectedAttempt?.id === attempt.id ? "..." : "View Sheet"}
+                                  {loadingDetail ? "..." : attempt.status === "pending_review" ? "Mark answers" : "View Sheet"}
                                 </button>
+                                {attempt.status !== "in_progress" && canReset && (
+                                  <button
+                                    onClick={() => { setResetTarget(attempt); setResetError(""); }}
+                                    className="px-3 py-1.5 bg-white border border-amber-300 text-amber-800 rounded-lg text-[10px] font-bold uppercase tracking-wider hover:bg-amber-50 transition-colors"
+                                  >
+                                    Reset attempt
+                                  </button>
+                                )}
                               </div>
                             </div>
                           ))}
@@ -509,9 +596,53 @@ export const ExamsPage: React.FC = () => {
                 </div>
               </GlassCard>
 
+              {activeTab === "resets" && (
+                <GlassCard padding="md" className="space-y-3">
+                  <h3 className="text-sm font-bold text-slate-700">Reset history</h3>
+                  {resets.length === 0 ? (
+                    <p className="py-6 text-center text-sm italic text-slate-400">No attempts have been reset for this exam.</p>
+                  ) : resets.map((item: any) => (
+                    <div key={item.id} className="rounded-2xl border border-slate-200 p-3 text-sm">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="font-semibold">{item.student_name || item.student_email}</p>
+                        <p className="text-[11px] text-slate-500">{new Date(item.created_at).toLocaleString()} · by {item.reset_by || "a teacher"}</p>
+                      </div>
+                      <p className="mt-1 text-slate-700">Reason: {item.reason}</p>
+                      <p className="mt-1 text-[11px] text-slate-500">
+                        Cleared attempt: {item.previous?.status === "flagged" ? `flagged (${item.previous.flag_reason || "left the exam"})` : item.previous?.status === "expired" ? "timed out" : item.previous?.score != null ? `${item.previous.score}%` : item.previous?.status}
+                        {item.allowed_until ? ` · allowed until ${new Date(item.allowed_until).toLocaleString()}` : ""}
+                      </p>
+                    </div>
+                  ))}
+                </GlassCard>
+              )}
+
+              {resetTarget && (
+                <div role="dialog" aria-modal="true" aria-label="Reset attempt" className="fixed inset-0 z-[120] flex items-center justify-center bg-black/50 p-4">
+                  <div className="w-full max-w-md space-y-4 rounded-3xl bg-white p-6 text-slate-800 shadow-2xl">
+                    <h3 className="text-lg font-bold">Reset {resetTarget.student_name || "this student"}'s attempt?</h3>
+                    <p className="text-sm text-slate-600">
+                      Use this when something went wrong on the student's side, such as a power cut or crash. The attempt, its score and any cheating flag are cleared, and the student gets a new set of questions. The old attempt is kept in the reset history.
+                    </p>
+                    <label className="block text-sm font-semibold">Reason (required)
+                      <textarea value={resetReason} onChange={(e) => setResetReason(e.target.value)} rows={3} maxLength={500} placeholder="For example: power cut during the exam" className="mt-1 w-full rounded-xl border border-slate-300 p-2 text-sm font-normal" />
+                    </label>
+                    <label className="block text-sm font-semibold">Allow until (optional)
+                      <input type="datetime-local" value={resetUntil} onChange={(e) => setResetUntil(e.target.value)} className="mt-1 w-full rounded-xl border border-slate-300 p-2 text-sm font-normal" />
+                      <span className="mt-1 block text-xs font-normal text-slate-500">Only needed if the exam window has already closed.</span>
+                    </label>
+                    {resetError && <p role="alert" className="text-sm font-semibold text-red-700">{resetError}</p>}
+                    <div className="flex justify-end gap-3">
+                      <button onClick={() => setResetTarget(null)} className="btn btn-outline px-5 py-2">Cancel</button>
+                      <button onClick={() => void submitReset()} disabled={resetting} className="btn btn-primary px-5 py-2 font-bold disabled:opacity-50">{resetting ? "Resetting..." : "Reset attempt"}</button>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Answer Sheet Viewer Modal */}
               {selectedAttempt && (
-                <AnswerSheet attempt={selectedAttempt} onClose={() => setSelectedAttempt(null)} />
+                <AnswerSheet key={selectedAttempt.id} attempt={selectedAttempt} onClose={() => setSelectedAttempt(null)} onMarked={() => { if (selectedExam) void fetchAttempts(selectedExam.id); }} />
               )}
             </>
           ) : (

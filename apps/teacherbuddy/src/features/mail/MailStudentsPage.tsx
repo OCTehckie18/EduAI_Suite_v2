@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from "react";
+import { useLocation } from "react-router-dom";
 import { 
   Mail, 
   Search, 
@@ -29,8 +30,8 @@ interface Student {
   name: string;
   email: string;
   registration_number: string;
-  attendance: number;
-  avg_score: number;
+  attendance: number | null;
+  avg_score: number | null;
 }
 
 interface Condition {
@@ -58,7 +59,6 @@ interface MailHistory {
 }
 
 const FIELDS = [
-  { value: "attendance", label: "Attendance (%)", type: "number" },
   { value: "avg_score", label: "Average Marks (%)", type: "number" },
   { value: "name", label: "Student Name", type: "text" },
   { value: "registration_number", label: "Register Number", type: "text" },
@@ -78,7 +78,7 @@ export const MailStudentsPage: React.FC = () => {
   const authUser = useAuthStore((state) => state.user);
   const [students, setStudents] = useState<Student[]>([]);
   const [conditions, setConditions] = useState<Condition[]>([
-    { id: Math.random().toString(36).substr(2, 9), field: "attendance", operator: "<", value: 75 }
+    { id: Math.random().toString(36).substr(2, 9), field: "avg_score", operator: "<", value: 50 }
   ]);
   const [loading, setLoading] = useState(false);
   const [sending, setSending] = useState(false);
@@ -106,11 +106,40 @@ export const MailStudentsPage: React.FC = () => {
   const [previewData, setPreviewData] = useState<any[]>([]);
   const [totalRecords, setTotalRecords] = useState(0);
   const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [pendingStudents, setPendingStudents] = useState<Student[]>([]);
 
   // Temporary Data state
   const [dataSource, setDataSource] = useState<"platform" | "upload">("platform");
   const [uploadedData, setUploadedData] = useState<Student[]>([]);
 
+  // Arriving from the risk dashboard with students already chosen: show just those, selected.
+  const location = useLocation();
+  const presetIds = (location.state as { studentIds?: number[] } | null)?.studentIds;
+  useEffect(() => {
+    if (!presetIds || !presetIds.length) return;
+    (async () => {
+      setLoading(true);
+      try {
+        const res = await fetch(`${API_ENDPOINTS.MAIL}/filter`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ conditions: [] }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !Array.isArray(data)) throw new Error();
+        const chosen = data.filter((st: Student) => presetIds.includes(st.id));
+        setDataSource("platform");
+        setStudents(chosen);
+        setSelectedStudents(chosen.map((st: Student) => st.id));
+        setStatus({ type: "success", message: `${chosen.length} student${chosen.length === 1 ? "" : "s"} chosen from the risk dashboard. Write your message below.` });
+      } catch {
+        setStatus({ type: "error", message: "Could not load the chosen students. Search for them below." });
+      } finally {
+        setLoading(false);
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
   useEffect(() => {
     fetchDrafts();
     fetchHistory();
@@ -143,74 +172,55 @@ export const MailStudentsPage: React.FC = () => {
   const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    
-    setPendingFile(file);
+
     const formData = new FormData();
     formData.append("file", file);
-    
+
     setLoading(true);
     setStatus(null);
     try {
-        const res = await fetch(`${API_ENDPOINTS.MAIL}/preview_upload`, {
-            method: "POST",
-            body: formData
-        });
-        const data = await res.json();
-        if (res.ok) {
-            setPreviewData(data.preview);
-            setTotalRecords(data.total_records);
-            setShowPreviewModal(true);
-        } else {
-            setStatus({ type: 'error', message: data.detail || "Failed to parse file for preview" });
-            setPendingFile(null);
+        const res = await fetch(`${API_ENDPOINTS.MAIL}/parse-excel`, { method: "POST", body: formData });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) {
+            setStatus({ type: 'error', message: data.detail || "Failed to read the file" });
+            return;
         }
+        const rows: Student[] = Array.isArray(data) ? data : [];
+        if (rows.length === 0) {
+            setStatus({ type: 'error', message: "No students were found in that file. It needs at least a name and an email column." });
+            return;
+        }
+        setPendingFile(file);
+        setPendingStudents(rows);
+        setPreviewData(rows.slice(0, 10));
+        setTotalRecords(rows.length);
+        setShowPreviewModal(true);
     } catch (err) {
         setStatus({ type: 'error', message: "Error reading file" });
-        setPendingFile(null);
     } finally {
         setLoading(false);
         if (e.target) e.target.value = '';
     }
   };
 
-  const confirmImport = async () => {
+  const confirmImport = () => {
     if (!pendingFile) return;
-    
-    const formData = new FormData();
-    formData.append("file", pendingFile);
-    
-    setLoading(true);
-    setStatus(null);
+    // The sheet was already read by the server for the preview, so confirming just keeps those rows for this session.
     setShowPreviewModal(false);
-    
-    try {
-        const res = await fetch(`${API_ENDPOINTS.MAIL}/upload_students`, {
-            method: "POST",
-            body: formData
-        });
-        const data = await res.json();
-        if (res.ok) {
-            setStatus({ type: 'success', message: "Students imported temporarily for this session." });
-            setUploadedData(data.data);
-            setDataSource("upload");
-            setStudents([]); 
-            setSelectedStudents([]);
-            setUploadedFileName(pendingFile.name);
-        } else {
-            setStatus({ type: 'error', message: data.detail || "Failed to upload students" });
-        }
-    } catch (err) {
-        setStatus({ type: 'error', message: "Error uploading file" });
-    } finally {
-        setLoading(false);
-        setPendingFile(null);
-    }
+    setStatus({ type: 'success', message: `${pendingStudents.length} students imported for this session only. They are not saved to the platform.` });
+    setUploadedData(pendingStudents);
+    setDataSource("upload");
+    setStudents([]);
+    setSelectedStudents([]);
+    setUploadedFileName(pendingFile.name);
+    setPendingFile(null);
+    setPendingStudents([]);
   };
 
   const addCondition = () => {
     setConditions([...conditions, { 
       id: Math.random().toString(36).substr(2, 9), 
-      field: "attendance", 
+      field: "avg_score", 
       operator: ">=", 
       value: 0 
     }]);
@@ -267,12 +277,16 @@ export const MailStudentsPage: React.FC = () => {
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ conditions: apiConditions })
         });
-        const data = await res.json();
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !Array.isArray(data)) {
+          setStatus({ type: 'error', message: data?.detail || "Could not search your students. Try again." });
+          return;
+        }
         setStudents(data);
         setSelectedStudents(data.map((s: Student) => s.id));
       }
     } catch (err) {
-        setStatus({ type: 'error', message: "Failed to filter students" });
+        setStatus({ type: 'error', message: "Could not reach the server. Check your connection and try again." });
     } finally {
       setLoading(false);
     }
@@ -379,7 +393,9 @@ export const MailStudentsPage: React.FC = () => {
       if (!res.ok) throw new Error(data.detail || "Groq could not generate the mail");
       setMailSubject(data.subject);
       setMailBody(data.body);
-      setStatus({ type: 'success', message: "Groq generated the subject and message body. Review them before opening Gmail." });
+      setStatus(data.source === "template"
+        ? { type: 'error', message: "The AI is not available right now, so this is a plain template. Edit it before sending." }
+        : { type: 'success', message: "The AI wrote the subject and message. Review them before sending." });
     } catch (err) {
       setStatus({ type: 'error', message: err instanceof Error ? err.message : "Mail generation failed" });
     } finally {
@@ -444,7 +460,7 @@ export const MailStudentsPage: React.FC = () => {
       const batch = batches[index];
       const url = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(batch.recipients.join(","))}&su=${encodeURIComponent(batch.subject)}&body=${encodeURIComponent(batch.body)}`;
       window.open(url, "_blank", "noopener,noreferrer");
-      await fetch(`${API_ENDPOINTS.MAIL}/log-gmail-send`, {
+      await fetch(`${API_ENDPOINTS.MAIL}/log-gmail`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ subject: batch.subject, body: batch.body, recipients: batch.recipients, sender_email: senderEmail }),
@@ -469,7 +485,7 @@ export const MailStudentsPage: React.FC = () => {
       const payload: any = {};
       
       if (dataSource === 'upload') {
-          payload.temporary_students = students.filter(s => selectedStudents.includes(s.id));
+          payload.temporary_students = uploadedData.filter(s => selectedStudents.includes(s.id));
       } else {
           payload.student_ids = selectedStudents;
       }
@@ -493,7 +509,7 @@ export const MailStudentsPage: React.FC = () => {
       });
       const data = await res.json();
       if (res.ok) {
-          setStatus({ type: 'success', message: data.message });
+          setStatus({ type: data.failed?.length ? 'error' : 'success', message: data.message || "Sent." });
           fetchHistory();
           fetchDrafts();
           
@@ -524,7 +540,7 @@ export const MailStudentsPage: React.FC = () => {
       setSelectedDraftId(null);
       setMailSubject("");
       setMailBody("");
-      setConditions([{ id: Math.random().toString(36).substr(2, 9), field: "attendance", operator: "<", value: 75 }]);
+      setConditions([{ id: Math.random().toString(36).substr(2, 9), field: "avg_score", operator: "<", value: 50 }]);
       setStudents([]);
       setSelectedStudents([]);
       setStatus({ type: 'success', message: "Mail discarded" });
@@ -538,11 +554,11 @@ export const MailStudentsPage: React.FC = () => {
 
   const handleQuickFilter = (type: string) => {
     if (type === 'low-attendance') {
-      setConditions([{ id: '1', field: "attendance", operator: "<", value: 75 }]);
+      setConditions([{ id: '1', field: "avg_score", operator: "<", value: 50 }]);
     } else if (type === 'borderline') {
       setConditions([
-        { id: '1', field: "attendance", operator: ">=", value: 75 },
-        { id: '2', field: "attendance", operator: "<=", value: 85 }
+        { id: '1', field: "avg_score", operator: ">=", value: 50 },
+        { id: '2', field: "avg_score", operator: "<=", value: 60 }
       ]);
     } else if (type === 'high-performers') {
       setConditions([{ id: '1', field: "avg_score", operator: ">", value: 85 }]);
@@ -550,7 +566,7 @@ export const MailStudentsPage: React.FC = () => {
   };
 
   return (
-    <div className="mx-auto space-y-6 animate-fade-in pb-20 px-2 lg:px-0 max-w-7xl">
+    <div className="mx-auto space-y-6 pb-20 px-2 lg:px-0 max-w-7xl">
       {/* Header Section */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div>
@@ -707,14 +723,14 @@ export const MailStudentsPage: React.FC = () => {
                   className="px-3 py-1.5 rounded-lg text-xs font-semibold border hover:border-red-400 transition-colors"
                   style={{ color: "var(--color-text-secondary)", borderColor: "var(--color-border)" }}
                 >
-                  Critical Att. (&lt;75%)
+                  Failing (&lt;50%)
                 </button>
                 <button 
                   onClick={() => handleQuickFilter('borderline')}
                   className="px-3 py-1.5 rounded-lg text-xs font-semibold border hover:border-orange-400 transition-colors"
                   style={{ color: "var(--color-text-secondary)", borderColor: "var(--color-border)" }}
                 >
-                  Borderline (75-85%)
+                  Borderline (50-60%)
                 </button>
                 <button 
                   onClick={() => handleQuickFilter('high-performers')}
@@ -740,7 +756,7 @@ export const MailStudentsPage: React.FC = () => {
         <div className="lg:col-span-2 space-y-6">
           {/* Status Message */}
           {status && (
-            <div className={`p-4 rounded-xl flex items-center gap-3 border animate-in fade-in slide-in-from-top-2 duration-300 ${
+            <div className={`p-4 rounded-xl flex items-center gap-3 border animate-fade-in ${
               status.type === 'success' ? 'bg-green-500/10 border-green-500/20 text-green-600' : 'bg-red-500/10 border-red-500/20 text-red-600'
             }`}>
               {status.type === 'success' ? <CheckCircle2 size={20} /> : <AlertCircle size={20} />}
@@ -806,14 +822,10 @@ export const MailStudentsPage: React.FC = () => {
                         </td>
                         <td className="p-4 text-xs font-mono" style={{ color: "var(--color-text-secondary)" }}>{s.email}</td>
                         <td className="p-4">
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.attendance < 75 ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>
-                            {s.attendance}%
-                          </span>
+                          {s.attendance == null ? <span className="text-xs text-slate-400">Not recorded</span> : <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.attendance < 75 ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>{s.attendance}%</span>}
                         </td>
                         <td className="p-4">
-                           <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.avg_score < 40 ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>
-                            {s.avg_score}%
-                          </span>
+                           {s.avg_score == null ? <span className="text-xs text-slate-400">Not recorded</span> : <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.avg_score < 40 ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>{s.avg_score}%</span>}
                         </td>
                       </tr>
                     ))}
@@ -857,7 +869,7 @@ export const MailStudentsPage: React.FC = () => {
                         setSelectedDraftId(null); 
                         setMailSubject(""); 
                         setMailBody(""); 
-                        setConditions([{ id: Math.random().toString(36).substr(2, 9), field: "attendance", operator: "<", value: 75 }]);
+                        setConditions([{ id: Math.random().toString(36).substr(2, 9), field: "avg_score", operator: "<", value: 50 }]);
                         setStudents([]);
                         setSelectedStudents([]);
                     }}
@@ -895,7 +907,7 @@ export const MailStudentsPage: React.FC = () => {
                 <label className="block text-xs font-bold uppercase tracking-wider mb-2" style={{ color: "var(--color-text-muted)" }}>Sender Email</label>
                 <input
                   type="email"
-                  placeholder={authUser?.email || "teacher@christuniversity.in"}
+                  placeholder={authUser?.email || "you@university.edu"}
                   className="w-full p-3 rounded-xl border bg-transparent focus:ring-2 focus:ring-blue-500/20 outline-none transition-all"
                   style={{ borderColor: "var(--color-border)", color: "var(--color-text-primary)" }}
                   value={senderEmail}
@@ -924,7 +936,7 @@ export const MailStudentsPage: React.FC = () => {
                 </div>
                 <input 
                   type="text" 
-                  placeholder="e.g., Attendance Warning / Appreciation Mail" 
+                  placeholder="e.g., Marks Warning / Appreciation Mail" 
                   className="w-full p-3 rounded-xl border bg-transparent focus:ring-2 focus:ring-blue-500/20 outline-none transition-all"
                   style={{ borderColor: "var(--color-border)", color: "var(--color-text-primary)" }}
                   value={mailSubject}
@@ -937,7 +949,7 @@ export const MailStudentsPage: React.FC = () => {
                 <div className="relative">
                   <textarea 
                     rows={8}
-                    placeholder="Hello {{name}}, we noticed your attendance is {{attendance}}%..."
+                    placeholder="Hello {{name}}, your average marks are {{marks}}%..."
                     className="w-full p-4 rounded-xl border bg-transparent focus:ring-2 focus:ring-blue-500/20 outline-none transition-all resize-none"
                     style={{ borderColor: "var(--color-border)", color: "var(--color-text-primary)" }}
                     value={mailBody}
@@ -958,12 +970,6 @@ export const MailStudentsPage: React.FC = () => {
                      </button>
                      <button 
                       className="px-2 py-1 text-[9px] font-bold bg-gray-100 rounded hover:bg-gray-200 transition-colors"
-                      onClick={() => setMailBody(prev => prev + "{{attendance}}")}
-                     >
-                      + Attendance
-                     </button>
-                     <button 
-                      className="px-2 py-1 text-[9px] font-bold bg-gray-100 rounded hover:bg-gray-200 transition-colors"
                       onClick={() => setMailBody(prev => prev + "{{marks}}")}
                      >
                       + Marks
@@ -973,8 +979,8 @@ export const MailStudentsPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center justify-between pt-2">
-              <div className="flex items-center gap-3">
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-2">
+              <div className="flex flex-wrap items-center gap-3">
                   <button 
                     onClick={handleDiscard}
                     className="flex items-center gap-2 px-5 py-2.5 text-red-600 bg-red-50 rounded-xl font-bold hover:bg-red-100 transition-colors border border-red-100"
@@ -992,7 +998,7 @@ export const MailStudentsPage: React.FC = () => {
               <button 
                 onClick={handleSendMailClick}
                 disabled={sending || selectedStudents.length === 0}
-                className="flex items-center gap-2 px-8 py-3 bg-brand-blue text-white rounded-xl font-bold shadow-lg shadow-blue-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
+                className="flex items-center justify-center gap-2 px-4 sm:px-8 py-3 bg-brand-blue text-white rounded-xl font-bold shadow-lg shadow-blue-500/20 hover:scale-[1.02] active:scale-[0.98] transition-all disabled:opacity-50"
               >
                 {sending ? "Sending..." : sendMode === "gmail" ? <><Mail size={18} /> Open in Gmail</> : <><Send size={18} /> Send via SMTP</>}
               </button>
@@ -1064,14 +1070,10 @@ export const MailStudentsPage: React.FC = () => {
                        <td className="p-4 text-xs font-mono text-gray-500">{s.email}</td>
                        <td className="p-4 text-xs font-semibold text-gray-600">{s.course_name}</td>
                        <td className="p-4">
-                         <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.attendance < 75 ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>
-                           {s.attendance}%
-                         </span>
+                         {s.attendance == null ? <span className="text-xs text-slate-400">Not recorded</span> : <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.attendance < 75 ? 'bg-red-100 text-red-600' : 'bg-green-100 text-green-600'}`}>{s.attendance}%</span>}
                        </td>
                        <td className="p-4">
-                          <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.avg_score < 40 ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>
-                           {s.avg_score}%
-                         </span>
+                          {s.avg_score == null ? <span className="text-xs text-slate-400">Not recorded</span> : <span className={`text-xs font-bold px-2 py-0.5 rounded-full ${s.avg_score < 40 ? 'bg-red-100 text-red-600' : 'bg-blue-100 text-blue-600'}`}>{s.avg_score}%</span>}
                        </td>
                      </tr>
                    ))}

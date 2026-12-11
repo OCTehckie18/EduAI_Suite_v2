@@ -1,345 +1,245 @@
-import { useState } from 'react';
-import {
-  Building2, 
-  Users, 
-  Trash2, 
-  BarChart3, 
-  RefreshCw, 
-  Search, 
-  Plus, 
-  ChevronRight,
-  GraduationCap
-} from 'lucide-react';
-import logo from '../../logo/eduai_logo.png';
+import { useCallback, useEffect, useRef, useState } from "react";
+import { BarChart3, Building2, GraduationCap, Landmark, Layers, LogOut, FileText, Languages, ListChecks, Menu, Megaphone, Paintbrush, Award, Scale, ToggleRight, RefreshCw, Search, Trash2, UserCheck, Users, X } from "lucide-react";
+import logo from "../../logo/eduai_logo.png";
+import { LoginScreen } from "./Login";
+import { SetPasswordScreen } from "./SetPassword";
+import { CommandPalette } from "./CommandPalette";
+import { ThemeToggle } from "./shared/ThemeToggle";
+import { RosterPanel } from "./RosterPanel";
+import { StaffRosterPanel } from "./StaffRosterPanel";
+import { StructurePanel } from "./StructurePanel";
+import { LookPanel } from "./LookPanel";
+import { ModulesPanel } from "./ModulesPanel";
+import { AcademicPanel } from "./AcademicPanel";
+import { DocumentsPanel } from "./DocumentsPanel";
+import { WordsPanel } from "./WordsPanel";
+import { FieldsPanel } from "./FieldsPanel";
+import { NoticePanel } from "./NoticePanel";
+import { RulesPanel } from "./RulesPanel";
+import { UniversityPanel } from "./UniversityPanel";
+import { ApprovalsPanel } from "./panels/ApprovalsPanel";
+import { CampusPanel } from "./panels/CampusPanel";
+import { OverviewPanel } from "./panels/OverviewPanel";
+import { RecycleBinPanel } from "./panels/RecycleBinPanel";
+import { UsersPanel } from "./panels/UsersPanel";
+import { API_ENDPOINTS } from "./shared/apiConfig";
+import { requestJson } from "./shared/request";
+import { NoticeBanner, PortalName, UniversityBadge, useDocumentTitle } from "./shared/university";
+import { AdminUser, Overview, TabKey } from "./types";
+import { Avatar, UIProvider } from "./ui";
 
-export default function App() {
-  const [activeTab, setActiveTab] = useState<'overview' | 'campuses' | 'users' | 'recycle_bin'>('overview');
-  const [searchQuery, setSearchQuery] = useState('');
+interface TabDef { tab: TabKey; label: string; title: string; subtitle: string; Icon: typeof Users; color: string; search: boolean }
 
-  // Sample Master Admin state representing cross-campus data
-  const campuses = [
-    { id: '1', name: 'Central Campus', code: 'BLR-CEN', schools: 8, departments: 34, students: 12450, status: 'Active' },
-    { id: '2', name: 'Kengeri Campus', code: 'BLR-KNG', schools: 4, departments: 16, students: 6200, status: 'Active' },
-    { id: '3', name: 'BGR Campus', code: 'BLR-BGR', schools: 3, departments: 12, students: 4800, status: 'Active' },
-    { id: '4', name: 'Delhi NCR Campus', code: 'DEL-NCR', schools: 5, departments: 18, students: 3900, status: 'Active' },
-    { id: '5', name: 'Pune Lavasa Campus', code: 'PUN-LVS', schools: 3, departments: 9, students: 2400, status: 'Active' },
-  ];
+const NAV: { heading: string; items: TabDef[] }[] = [
+  { heading: "", items: [
+    { tab: "overview", label: "Overview", title: "Overview", subtitle: "Where your institution stands today", Icon: BarChart3, color: "text-brand-blue", search: false },
+  ] },
+  { heading: "Institution", items: [
+    { tab: "university", label: "University", title: "University", subtitle: "Name, logo and contact details shown across every portal", Icon: Landmark, color: "text-yellow-700", search: false },
+    { tab: "campuses", label: "Campuses", title: "Campuses", subtitle: "The campuses of your university", Icon: Building2, color: "text-emerald-600", search: true },
+    { tab: "structure", label: "Structure", title: "Institution structure", subtitle: "Schools, departments, programs, classes and sections", Icon: Layers, color: "text-teal-600", search: true },
+  ] },
+  { heading: "People", items: [
+    { tab: "roster", label: "Student roster", title: "Student roster", subtitle: "Admitted students who may sign up on EduGames", Icon: GraduationCap, color: "text-lime-600", search: true },
+    { tab: "approvals", label: "Teacher roster", title: "Teacher roster", subtitle: "Listed teachers are approved on sign-in", Icon: UserCheck, color: "text-amber-600", search: true },
+    { tab: "users", label: "Users", title: "Users", subtitle: "Every account across the platform", Icon: Users, color: "text-sky-600", search: true },
+  ] },
+  { heading: "Maintenance", items: [
+    { tab: "recycle_bin", label: "Recycle bin", title: "Recycle bin", subtitle: "Restore anything that was deactivated", Icon: Trash2, color: "text-rose-600", search: true },
+  ] },
+];
+const SETTINGS_TABS: TabDef[] = [
+    { tab: "look", label: "Look & feel", title: "Look and feel", subtitle: "Fonts, corners, portal names and sign-in pages for every portal", Icon: Paintbrush, color: "text-orange-600", search: false },
+    { tab: "modules", label: "Modules", title: "Modules", subtitle: "Switch off what your university does not use", Icon: ToggleRight, color: "text-emerald-600", search: false },
+    { tab: "rules", label: "Rules", title: "Rules", subtitle: "Exams, sign-in, accounts and the risk score", Icon: Scale, color: "text-sky-700", search: false },
+    { tab: "notice", label: "Notice & help", title: "Notice and help", subtitle: "A banner for everyone, and your help desk details", Icon: Megaphone, color: "text-amber-600", search: false },
+    { tab: "academic", label: "Grading & calendar", title: "Grading and calendar", subtitle: "Grade scale, terms, time zone and holidays", Icon: Award, color: "text-lime-700", search: false },
+    { tab: "words", label: "Words", title: "Words", subtitle: "Your own names for campuses, students, register numbers and more", Icon: Languages, color: "text-cyan-700", search: false },
+    { tab: "fields", label: "Profile fields", title: "Profile fields", subtitle: "ID formats and extra details on student and teacher profiles", Icon: ListChecks, color: "text-teal-700", search: false },
+    { tab: "documents", label: "Documents", title: "Documents", subtitle: "Letterhead for reports and printed answer sheets", Icon: FileText, color: "text-slate-600", search: false },
+];
+/** Everything under the University page: the details first, then one tab per group of settings. */
+const UNIVERSITY_TABS: TabKey[] = ["university", ...SETTINGS_TABS.map((item) => item.tab)];
+const TAB_LABELS: Partial<Record<TabKey, string>> = { university: "Details", ...Object.fromEntries(SETTINGS_TABS.map((item) => [item.tab, item.label])) };
+const TABS = [...NAV.flatMap((group) => group.items), ...SETTINGS_TABS];
+const tabFromHash = (): TabKey => {
+  const key = window.location.hash.replace("#", "").replace("university/", "") as TabKey;
+  return TABS.some((tab) => tab.tab === key) ? key : "overview";
+};
 
-  const softDeletedItems = [
-    { id: '101', type: 'Classroom', name: 'MCA-2024 Advanced Java', campus: 'Central Campus', deletedAt: '2 hours ago', deletedBy: 'Dr. Alwin Joseph' },
-    { id: '102', type: 'Teacher', name: 'Dr. Ramesh Kumar (Emp #4921)', campus: 'Kengeri Campus', deletedAt: '1 day ago', deletedBy: 'Master Admin' },
-    { id: '103', type: 'Assignment', name: 'Cloud Computing Lab Assignment 3', campus: 'BGR Campus', deletedAt: '3 days ago', deletedBy: 'Prof. Anita S' },
-  ];
+const clearSession = () => {
+  ["token", "refresh_token", "user", "lastActivity"].forEach((key) => localStorage.removeItem(key));
+};
+
+function Dashboard({ user, onSignOut }: { user: AdminUser; onSignOut: () => void }) {
+  const [tab, setTab] = useState<TabKey>(tabFromHash);
+  const [search, setSearch] = useState("");
+  const [overview, setOverview] = useState<Overview | null>(null);
+  const [overviewError, setOverviewError] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [refreshKey, setRefreshKey] = useState(0);
+  const pendingSearch = useRef("");
+
+  const loadOverview = useCallback(async () => {
+    setLoading(true);
+    try {
+      setOverview(await requestJson<Overview>(`${API_ENDPOINTS.MASTER_ADMIN}/overview/`));
+      setOverviewError(false);
+    } catch {
+      setOverviewError(true);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => { void loadOverview(); }, [loadOverview]);
+  useEffect(() => {
+    const onHash = () => { setTab(tabFromHash()); setSearch(pendingSearch.current); pendingSearch.current = ""; };
+    window.addEventListener("hashchange", onHash);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, []);
+
+  // ``query`` opens a page already searched (from Ctrl+K); the hashchange that follows must not clear it.
+  const go = (next: TabKey, query = "") => {
+    const hash = UNIVERSITY_TABS.includes(next) && next !== "university" ? `university/${next}` : next;
+    const searchable = TABS.find((item) => item.tab === next)?.search ?? false;
+    pendingSearch.current = searchable ? query : "";
+    if (window.location.hash.replace("#", "") === hash) pendingSearch.current = "";
+    window.location.hash = hash;
+    setTab(next);
+    setSearch(searchable ? query : "");
+    setMenuOpen(false);
+  };
+  const refresh = () => { void loadOverview(); setRefreshKey((key) => key + 1); };
+  const inUniversity = UNIVERSITY_TABS.includes(tab);
+  const active = TABS.find((item) => item.tab === tab) ?? TABS[0];
+  const pending = overview?.users.pending_teacher_approvals ?? 0;
+  const displayName = user.name || user.email;
+
+  const panel = {
+    overview: <OverviewPanel overview={overview} loadFailed={overviewError} onRetry={refresh} onNavigate={go} refreshKey={refreshKey} />,
+    university: <UniversityPanel />,
+    look: <LookPanel />,
+    modules: <ModulesPanel />,
+    rules: <RulesPanel />,
+    notice: <NoticePanel />,
+    academic: <AcademicPanel />,
+    documents: <DocumentsPanel />,
+    words: <WordsPanel />,
+    fields: <FieldsPanel />,
+    campuses: <CampusPanel key={refreshKey} search={search} onChanged={loadOverview} />,
+    structure: <StructurePanel key={refreshKey} search={search} onChanged={loadOverview} />,
+    roster: <RosterPanel key={refreshKey} search={search} />,
+    approvals: <div key={refreshKey} className="space-y-6"><ApprovalsPanel search={search} onChanged={loadOverview} /><StaffRosterPanel search={search} onChanged={loadOverview} /></div>,
+    users: <UsersPanel key={refreshKey} search={search} onChanged={loadOverview} />,
+    recycle_bin: <RecycleBinPanel key={refreshKey} search={search} onChanged={loadOverview} />,
+  }[tab];
 
   return (
-    <div className="flex min-h-screen bg-stone-950 text-stone-100">
-      {/* Sidebar Navigation */}
-      <aside className="w-72 glass-panel border-r border-stone-800/80 p-6 flex flex-col justify-between">
+    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+      {menuOpen && <div className="fixed inset-0 z-30 bg-slate-900/50 lg:hidden" onClick={() => setMenuOpen(false)} aria-hidden="true" />}
+      <aside className={`fixed inset-y-0 left-0 z-40 flex w-72 flex-col justify-between overflow-y-auto border-r border-slate-200 bg-white p-5 transition-transform lg:sticky lg:top-0 lg:h-screen lg:translate-x-0 ${menuOpen ? "translate-x-0" : "-translate-x-full"}`}>
         <div>
-          {/* Brand Logo */}
-          <div className="flex items-center gap-3 mb-10">
-            <div className="h-10 w-10 rounded-xl bg-gradient-to-tr from-rose-600 to-amber-500 flex items-center justify-center shadow-lg shadow-rose-900/30">
-              <img src={logo} alt="EduAI Suite" className="h-8 w-8 object-contain" />
+          <div className="mb-8 flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-tr from-brand-blue to-brand-gold shadow-lg shadow-rose-900/30"><img src={logo} alt="EduAI Suite" className="h-8 w-8 object-contain" /></div>
+              <div><h1 className="text-lg font-bold text-slate-900">EduAI Suite</h1><span className="rounded-full border border-rose-200 bg-rose-50 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-rose-700"><PortalName portal="master_admin" fallback="Master Admin" /></span></div>
             </div>
-            <div>
-              <h1 className="font-bold text-lg text-white tracking-tight">EduAI Suite</h1>
-              <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/30 uppercase tracking-wider">
-                Master Admin
-              </span>
-            </div>
+            <button onClick={() => setMenuOpen(false)} className="rounded-lg p-1 text-slate-500 hover:text-slate-900 lg:hidden" aria-label="Close menu"><X className="h-5 w-5" /></button>
           </div>
-
-          {/* Navigation Links */}
-          <nav className="space-y-1.5">
-            <button 
-              onClick={() => setActiveTab('overview')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-medium text-sm transition-all ${
-                activeTab === 'overview' 
-                  ? 'bg-stone-800 text-white shadow-md border border-stone-700/60' 
-                  : 'text-stone-400 hover:text-white hover:bg-stone-900/60'
-              }`}
-            >
-              <BarChart3 className="h-4 w-4 text-amber-400" />
-              Overview & Analytics
-            </button>
-
-            <button 
-              onClick={() => setActiveTab('campuses')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-medium text-sm transition-all ${
-                activeTab === 'campuses' 
-                  ? 'bg-stone-800 text-white shadow-md border border-stone-700/60' 
-                  : 'text-stone-400 hover:text-white hover:bg-stone-900/60'
-              }`}
-            >
-              <Building2 className="h-4 w-4 text-emerald-400" />
-              Campus Governance
-            </button>
-
-            <button 
-              onClick={() => setActiveTab('users')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-medium text-sm transition-all ${
-                activeTab === 'users' 
-                  ? 'bg-stone-800 text-white shadow-md border border-stone-700/60' 
-                  : 'text-stone-400 hover:text-white hover:bg-stone-900/60'
-              }`}
-            >
-              <Users className="h-4 w-4 text-sky-400" />
-              Global User Directory
-            </button>
-
-            <button 
-              onClick={() => setActiveTab('recycle_bin')}
-              className={`w-full flex items-center gap-3 px-4 py-3 rounded-xl font-medium text-sm transition-all ${
-                activeTab === 'recycle_bin' 
-                  ? 'bg-stone-800 text-white shadow-md border border-stone-700/60' 
-                  : 'text-stone-400 hover:text-white hover:bg-stone-900/60'
-              }`}
-            >
-              <Trash2 className="h-4 w-4 text-rose-400" />
-              Universal Recycle Bin
-              <span className="ml-auto bg-rose-500/20 text-rose-300 text-xs px-2 py-0.5 rounded-full border border-rose-500/30">
-                3
-              </span>
-            </button>
+          <nav className="space-y-5" aria-label="Main">
+            {NAV.map((group) => (
+              <div key={group.heading || "top"}>
+                {group.heading && <p className="mb-1.5 px-3 text-[11px] font-semibold uppercase tracking-wider text-slate-500">{group.heading}</p>}
+                <div className="space-y-1">
+                  {group.items.map(({ tab: key, label, Icon, color }) => (
+                    <button key={key} onClick={() => go(key)} aria-current={tab === key || (key === "university" && inUniversity) ? "page" : undefined} className={`flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${tab === key || (key === "university" && inUniversity) ? "border border-slate-300 bg-slate-100 text-slate-900 shadow" : "border border-transparent text-slate-500 hover:bg-slate-50 hover:text-slate-900"}`}>
+                      <Icon className={`h-4 w-4 ${color}`} />{label}
+                      {key === "approvals" && pending > 0 && <span className="ml-auto rounded-full bg-amber-700 px-2 py-0.5 text-[11px] font-bold text-white">{pending}</span>}
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
           </nav>
         </div>
-
-        {/* System Health Badge */}
-        <div className="glass-card p-4 rounded-xl border border-stone-800/80">
-          <div className="flex items-center gap-2 text-xs font-semibold text-emerald-400 mb-1">
-            <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-            Django 5.1 Backend Online
+        <div className="mt-6 rounded-xl border border-slate-200 bg-white p-4">
+          <div className={`mb-1 flex items-center gap-2 text-xs font-semibold ${overviewError ? "text-rose-600" : loading ? "text-brand-blue" : "text-emerald-600"}`}>
+            <span className={`h-2 w-2 rounded-full ${overviewError ? "bg-rose-400" : loading ? "animate-pulse bg-amber-300" : "bg-emerald-400"}`} />
+            {overviewError ? "Backend unreachable" : loading ? "Syncing..." : "Backend connected"}
           </div>
-          <p className="text-[11px] text-stone-400">PostgreSQL 16 & Redis active</p>
+          <p className="truncate text-[11px] text-slate-500">{user.email}</p>
         </div>
       </aside>
 
-      {/* Main Content Area */}
-      <main className="flex-1 p-8 overflow-y-auto">
-        {/* Top Navbar */}
-        <header className="flex items-center justify-between mb-8">
-          <div>
-            <h2 className="text-2xl font-bold tracking-tight text-white capitalize">
-              {activeTab.replace('_', ' ')}
-            </h2>
-            <p className="text-sm text-stone-400 mt-1">
-              Cross-campus administration for Christ University & affiliated centers
-            </p>
-          </div>
-
-          <div className="flex items-center gap-3">
-            <div className="relative">
-              <Search className="h-4 w-4 absolute left-3.5 top-3 text-stone-400" />
-              <input 
-                type="text" 
-                placeholder="Search across all campuses..."
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                className="bg-stone-900/80 border border-stone-800 rounded-xl pl-10 pr-4 py-2 text-sm text-white placeholder-stone-500 focus:outline-none focus:border-stone-600 w-72"
-              />
+      <div className="flex min-w-0 flex-1 flex-col">
+        <header className="sticky top-0 z-20 flex flex-wrap items-center gap-3 border-b border-slate-200 bg-white/90 px-4 py-3 backdrop-blur sm:px-8">
+          <button onClick={() => setMenuOpen(true)} className="rounded-lg border border-slate-300 p-2 text-slate-700 hover:text-slate-900 lg:hidden" aria-label="Open menu"><Menu className="h-5 w-5" /></button>
+          <div className="min-w-[11rem] flex-1"><h2 className="truncate text-xl font-bold tracking-tight text-slate-900">{active.title}</h2><p className="hidden truncate text-sm text-slate-500 sm:block">{active.subtitle}</p></div>
+          {active.search && (
+            <div className="relative order-last w-full sm:order-none sm:w-64">
+              <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-500" />
+              <input type="search" placeholder="Search this page..." value={search} onChange={(event) => setSearch(event.target.value)} className="w-full rounded-xl border border-slate-200 bg-white py-2 pl-9 pr-3 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:border-brand-blue focus:ring-2 focus:ring-brand-blue/20" />
             </div>
-            <button className="flex items-center gap-2 bg-gradient-to-r from-rose-600 to-rose-700 hover:from-rose-500 hover:to-rose-600 text-white font-medium text-sm px-4 py-2 rounded-xl transition shadow-lg shadow-rose-950/40">
-              <Plus className="h-4 w-4" />
-              New Campus
-            </button>
-          </div>
+          )}
+          <button onClick={refresh} disabled={loading} className="rounded-xl border border-slate-300 p-2 text-slate-700 hover:text-slate-900 disabled:opacity-50" title="Refresh" aria-label="Refresh"><RefreshCw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} /></button>
+          <button onClick={() => window.dispatchEvent(new KeyboardEvent("keydown", { key: "k", ctrlKey: true }))} className="flex items-center gap-2 rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-600 hover:text-slate-900" aria-label="Search everything (Ctrl K)" title="Search everything (Ctrl K)"><Search className="h-4 w-4" /><span className="hidden lg:inline">Search</span><kbd className="hidden rounded border border-slate-300 px-1 text-[10px] lg:inline">Ctrl K</kbd></button>
+          <ThemeToggle />
+          <UniversityBadge labelClassName="text-slate-800" />
+          <div className="flex items-center gap-2"><Avatar name={displayName} /><div className="hidden text-left leading-tight md:block"><p className="max-w-[10rem] truncate text-xs font-semibold text-slate-900">{displayName}</p><p className="text-[11px] text-slate-500">Master Admin</p></div></div>
+          <button onClick={onSignOut} className="flex items-center gap-2 rounded-xl border border-slate-300 px-3 py-2 text-sm text-slate-700 hover:text-slate-900"><LogOut className="h-4 w-4" /><span className="hidden sm:inline">Sign out</span></button>
         </header>
-
-        {/* Overview Tab */}
-        {activeTab === 'overview' && (
-          <div className="space-y-8">
-            {/* KPI Cards */}
-            <div className="grid grid-cols-4 gap-5">
-              <div className="glass-card p-5 rounded-2xl">
-                <div className="flex items-center justify-between text-stone-400 mb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider">Campuses</span>
-                  <Building2 className="h-4 w-4 text-emerald-400" />
-                </div>
-                <div className="text-3xl font-bold text-white">5</div>
-                <div className="text-xs text-emerald-400 font-medium mt-2 flex items-center gap-1">
-                  All operational
-                </div>
-              </div>
-
-              <div className="glass-card p-5 rounded-2xl">
-                <div className="flex items-center justify-between text-stone-400 mb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider">Total Students</span>
-                  <GraduationCap className="h-4 w-4 text-sky-400" />
-                </div>
-                <div className="text-3xl font-bold text-white">29,750</div>
-                <div className="text-xs text-stone-400 mt-2">Across 89 programs</div>
-              </div>
-
-              <div className="glass-card p-5 rounded-2xl">
-                <div className="flex items-center justify-between text-stone-400 mb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider">Active Teachers</span>
-                  <Users className="h-4 w-4 text-amber-400" />
-                </div>
-                <div className="text-3xl font-bold text-white">1,420</div>
-                <div className="text-xs text-stone-400 mt-2">Department-scoped</div>
-              </div>
-
-              <div className="glass-card p-5 rounded-2xl">
-                <div className="flex items-center justify-between text-stone-400 mb-3">
-                  <span className="text-xs font-semibold uppercase tracking-wider">Soft-Deleted Items</span>
-                  <Trash2 className="h-4 w-4 text-rose-400" />
-                </div>
-                <div className="text-3xl font-bold text-white">3</div>
-                <div className="text-xs text-rose-400 font-medium mt-2">Preserved in Recycle Bin</div>
-              </div>
-            </div>
-
-            {/* Campus List Preview */}
-            <div className="glass-card p-6 rounded-2xl">
-              <div className="flex items-center justify-between mb-6">
-                <div>
-                  <h3 className="text-base font-semibold text-white">Christ University Campuses</h3>
-                  <p className="text-xs text-stone-400 mt-0.5">Institutional governance across all regional faculties</p>
-                </div>
-                <button 
-                  onClick={() => setActiveTab('campuses')}
-                  className="text-xs font-medium text-rose-400 hover:text-rose-300 flex items-center gap-1"
-                >
-                  Manage All Campuses <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-              </div>
-
-              <div className="overflow-hidden rounded-xl border border-stone-800">
-                <table className="w-full text-left text-sm text-stone-300">
-                  <thead className="bg-stone-900/90 text-xs uppercase tracking-wider text-stone-400 border-b border-stone-800">
-                    <tr>
-                      <th className="py-3.5 px-4">Campus Name</th>
-                      <th className="py-3.5 px-4">Code</th>
-                      <th className="py-3.5 px-4">Schools</th>
-                      <th className="py-3.5 px-4">Departments</th>
-                      <th className="py-3.5 px-4">Enrolled Students</th>
-                      <th className="py-3.5 px-4">Status</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-stone-800/60">
-                    {campuses.map(campus => (
-                      <tr key={campus.id} className="hover:bg-stone-900/40 transition">
-                        <td className="py-3.5 px-4 font-medium text-white">{campus.name}</td>
-                        <td className="py-3.5 px-4 text-stone-400 font-mono text-xs">{campus.code}</td>
-                        <td className="py-3.5 px-4">{campus.schools}</td>
-                        <td className="py-3.5 px-4">{campus.departments}</td>
-                        <td className="py-3.5 px-4 font-medium text-white">{campus.students.toLocaleString()}</td>
-                        <td className="py-3.5 px-4">
-                          <span className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-xs font-medium bg-emerald-500/10 text-emerald-400 border border-emerald-500/20">
-                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400" />
-                            {campus.status}
-                          </span>
-                        </td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
-            </div>
-          </div>
-        )}
-
-        {/* Universal Recycle Bin Tab */}
-        {activeTab === 'recycle_bin' && (
-          <div className="glass-card p-6 rounded-2xl space-y-6">
-            <div className="flex items-center justify-between">
-              <div>
-                <h3 className="text-base font-semibold text-white flex items-center gap-2">
-                  <Trash2 className="h-5 w-5 text-rose-400" />
-                  Universal Soft-Delete Archive & Restore Center
-                </h3>
-                <p className="text-xs text-stone-400 mt-1">
-                  In accordance with Dr. Alwin Joseph CU's policy: <strong>no data is ever dropped from the database</strong>. 
-                  All soft-deleted resources can be restored with a single click.
-                </p>
-              </div>
-            </div>
-
-            <div className="overflow-hidden rounded-xl border border-stone-800">
-              <table className="w-full text-left text-sm text-stone-300">
-                <thead className="bg-stone-900/90 text-xs uppercase tracking-wider text-stone-400 border-b border-stone-800">
-                  <tr>
-                    <th className="py-3.5 px-4">Entity Type</th>
-                    <th className="py-3.5 px-4">Resource Name</th>
-                    <th className="py-3.5 px-4">Campus</th>
-                    <th className="py-3.5 px-4">Deactivated</th>
-                    <th className="py-3.5 px-4">Deactivated By</th>
-                    <th className="py-3.5 px-4 text-right">Actions</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-stone-800/60">
-                  {softDeletedItems.map(item => (
-                    <tr key={item.id} className="hover:bg-stone-900/40 transition">
-                      <td className="py-3.5 px-4">
-                        <span className="text-xs px-2.5 py-1 rounded-md bg-stone-800 text-stone-300 border border-stone-700/60">
-                          {item.type}
-                        </span>
-                      </td>
-                      <td className="py-3.5 px-4 font-medium text-white">{item.name}</td>
-                      <td className="py-3.5 px-4 text-stone-400">{item.campus}</td>
-                      <td className="py-3.5 px-4 text-xs text-stone-400">{item.deletedAt}</td>
-                      <td className="py-3.5 px-4 text-xs text-stone-300">{item.deletedBy}</td>
-                      <td className="py-3.5 px-4 text-right">
-                        <button className="inline-flex items-center gap-1.5 text-xs font-semibold px-3 py-1.5 rounded-lg bg-emerald-500/10 text-emerald-400 border border-emerald-500/30 hover:bg-emerald-500/20 transition">
-                          <RefreshCw className="h-3 w-3" />
-                          Restore Resource
-                        </button>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
-        )}
-
-        {/* Campuses Tab */}
-        {activeTab === 'campuses' && (
-          <div className="glass-card p-6 rounded-2xl space-y-4">
-            <div className="flex justify-between items-center">
-              <h3 className="text-base font-semibold text-white">Multi-Campus Academic Hierarchy</h3>
-              <button className="text-xs font-medium bg-stone-800 text-white px-3 py-1.5 rounded-lg hover:bg-stone-700 transition">
-                Export Structure (.JSON)
-              </button>
-            </div>
-            <p className="text-xs text-stone-400">
-              Hierarchy flow: Campus → School → Department → Program → Batch → Section
-            </p>
-            <div className="grid grid-cols-2 gap-4 mt-4">
-              {campuses.map(campus => (
-                <div key={campus.id} className="p-4 rounded-xl bg-stone-900/60 border border-stone-800 hover:border-stone-700 transition">
-                  <div className="flex justify-between items-start">
-                    <div>
-                      <h4 className="font-bold text-white">{campus.name}</h4>
-                      <p className="text-xs text-stone-400 mt-0.5">Code: {campus.code}</p>
-                    </div>
-                    <span className="text-xs px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300">Active</span>
-                  </div>
-                  <div className="grid grid-cols-3 gap-2 mt-4 text-xs text-stone-300">
-                    <div><span className="text-stone-500 block">Schools</span>{campus.schools}</div>
-                    <div><span className="text-stone-500 block">Depts</span>{campus.departments}</div>
-                    <div><span className="text-stone-500 block">Students</span>{campus.students}</div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          </div>
-        )}
-
-        {/* Global Users Tab */}
-        {activeTab === 'users' && (
-          <div className="glass-card p-6 rounded-2xl space-y-4">
-            <h3 className="text-base font-semibold text-white">Cross-Campus User Directory</h3>
-            <p className="text-xs text-stone-400">
-              Master Admin directory supporting searches by Register No, Employee No, Email, or Campus.
-            </p>
-            <div className="p-8 text-center text-stone-500 border border-dashed border-stone-800 rounded-xl">
-              <Users className="h-8 w-8 mx-auto mb-2 text-stone-600" />
-              User management directory active. Full student and teacher records will synchronize via Phase 3.
-            </div>
-          </div>
-        )}
-      </main>
+        <NoticeBanner />
+        <CommandPalette tabs={TABS.map((item) => ({ tab: item.tab, label: item.label, subtitle: item.subtitle }))} onGo={go} />
+        <main className="flex-1 overflow-x-hidden px-4 py-6 sm:px-8">
+          {inUniversity && <div role="tablist" aria-label="University settings" className="mb-6 flex gap-1 overflow-x-auto border-b border-slate-200">
+            {UNIVERSITY_TABS.map((key) => <button key={key} role="tab" aria-selected={tab === key} onClick={() => go(key)} className={`-mb-px shrink-0 whitespace-nowrap border-b-2 px-4 py-2.5 text-sm font-semibold transition ${tab === key ? "border-brand-blue text-slate-900" : "border-transparent text-slate-500 hover:text-slate-800"}`}>{TAB_LABELS[key]}</button>)}
+          </div>}
+          {panel}
+        </main>
+      </div>
     </div>
+  );
+}
+
+export default function App() {
+  useDocumentTitle("Master Admin", "master_admin");
+  const [user, setUser] = useState<AdminUser | null>(null);
+  const [authLoading, setAuthLoading] = useState(true);
+
+  useEffect(() => {
+    if (!localStorage.getItem("token")) {
+      setAuthLoading(false);
+      return;
+    }
+    requestJson<{ user: AdminUser }>(`${API_ENDPOINTS.AUTH}/me/`)
+      .then((data) => {
+        if (data.user.role_code !== "MASTER_ADMIN") throw new Error("Access denied.");
+        setUser(data.user);
+      })
+      .catch(() => { clearSession(); setUser(null); })
+      .finally(() => setAuthLoading(false));
+  }, []);
+
+  const signOut = () => { clearSession(); setUser(null); };
+
+  // The emailed invite link: /set-password?token=...
+  const [inviteToken, setInviteToken] = useState(() =>
+    window.location.pathname === "/set-password" ? new URLSearchParams(window.location.search).get("token") : null);
+  if (inviteToken) {
+    return (
+      <UIProvider>
+        <SetPasswordScreen token={inviteToken} onDone={() => { window.history.replaceState(null, "", "/"); setInviteToken(null); }} />
+      </UIProvider>
+    );
+  }
+
+  return (
+    <UIProvider>
+      {authLoading
+        ? <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-700">Checking your session...</div>
+        : user ? <Dashboard user={user} onSignOut={signOut} /> : <LoginScreen onLogin={setUser} />}
+    </UIProvider>
   );
 }

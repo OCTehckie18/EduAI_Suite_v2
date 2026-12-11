@@ -2,6 +2,8 @@ import React, { useState, useEffect, useMemo } from "react";
 import { GlassCard } from "../../shared/components/GlassCard";
 import { BarChart, Copy, Check, ArrowLeft } from "lucide-react";
 
+import { API_BASE_URL, buildWsUrl } from "../../shared/utils/apiConfig";
+import { eduGamesUrl } from "../../shared/utils/eduGamesUrl";
 interface WordData {
   text: string;
   value: number;
@@ -13,7 +15,7 @@ interface WordCloudHostProps {
 }
 
 /* ── Custom CSS Word Cloud ────────────────────────────────── */
-const CLOUD_COLORS = ["#264796", "#2a4fa7", "#d0ae61", "#ddb867", "#16a34a", "#7c3aed", "#dc2626", "#0891b2"];
+const CLOUD_COLORS = ["#0b4a87", "#1a558e", "#e8792b", "#eb8944", "#16a34a", "#7c3aed", "#dc2626", "#0891b2"];
 
 const SimpleWordCloud: React.FC<{ words: WordData[] }> = ({ words }) => {
   const maxValue = Math.max(...words.map(w => w.value), 1);
@@ -45,7 +47,7 @@ const SimpleWordCloud: React.FC<{ words: WordData[] }> = ({ words }) => {
               {word.text}
             </span>
             {word.value > 1 && (
-              <span 
+              <span
                 className="rounded-full bg-white/25 text-white flex items-center justify-center font-bold px-2 py-1 backdrop-blur-sm shadow-inner"
                 style={{
                   fontSize: `${Math.max(12, fontSize * 0.6)}px`,
@@ -69,6 +71,7 @@ export const WordCloudHostComponent: React.FC<WordCloudHostProps> = ({ onBack, i
   const [words, setWords] = useState<WordData[]>([]);
   const [socket, setSocket] = useState<WebSocket | null>(null);
   const [copied, setCopied] = useState(false);
+  const [error, setError] = useState("");
 
   const copyPin = () => {
     if (pin) {
@@ -79,18 +82,18 @@ export const WordCloudHostComponent: React.FC<WordCloudHostProps> = ({ onBack, i
   };
 
   const startSession = async () => {
+    setError("");
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || 'http://localhost:8000'}/wordcloud/create`, {
+      const response = await fetch(`${API_BASE_URL}/wordcloud/create`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ prompt }),
       });
-      if (response.ok) {
-        const data = await response.json();
-        setPin(data.pin);
-      }
-    } catch (e) {
-      console.error("Failed to start session", e);
+      const data = await response.json().catch(() => null);
+      if (response.ok && data?.pin) setPin(data.pin);
+      else setError(data?.detail || "The word cloud could not be started.");
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
     }
   };
 
@@ -103,7 +106,7 @@ export const WordCloudHostComponent: React.FC<WordCloudHostProps> = ({ onBack, i
 
     // If we joined an existing session without a prompt, fetch it
     if (!prompt) {
-      fetch(`${import.meta.env.VITE_API_URL || `${import.meta.env.VITE_API_URL || 'http://localhost:8000'}`}/wordcloud/${pin}`)
+      fetch(`${API_BASE_URL}/wordcloud/${pin}`)
         .then(res => res.json())
         .then(data => {
           if (data && data.prompt && !isCancelled) {
@@ -116,18 +119,7 @@ export const WordCloudHostComponent: React.FC<WordCloudHostProps> = ({ onBack, i
     const connect = () => {
       if (isCancelled) return;
 
-      const getWsUrl = () => {
-        const urlStr = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-        if (urlStr.startsWith('/')) {
-          const loc = window.location;
-          const protocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-          return `${protocol}//${loc.host}${urlStr}/ws/wordcloud/${pin}?role=teacher`;
-        } else {
-          const url = new URL(urlStr);
-          const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-          return `${protocol}//${url.host}/ws/wordcloud/${pin}?role=teacher`;
-        }
-      };
+      const getWsUrl = () => buildWsUrl(`/ws/wordcloud/${pin}?role=teacher&access_token=${encodeURIComponent(localStorage.getItem("token") || "")}`);
 
       ws = new WebSocket(getWsUrl());
 
@@ -180,19 +172,21 @@ export const WordCloudHostComponent: React.FC<WordCloudHostProps> = ({ onBack, i
 
   const endSession = async () => {
     if (!pin) return;
+    setError("");
     try {
       if (socket && socket.readyState === WebSocket.OPEN) {
         socket.send(JSON.stringify({ type: "end_session" }));
       }
-      const response = await fetch(`${import.meta.env.VITE_API_URL || `${import.meta.env.VITE_API_URL || 'http://localhost:8000'}`}/wordcloud/${pin}`, {
-        method: "DELETE",
-      });
+      const response = await fetch(`${API_BASE_URL}/wordcloud/${pin}`, { method: "DELETE" });
       if (response.ok) {
         setPin(null);
         if (onBack) onBack();
+      } else {
+        const data = await response.json().catch(() => null);
+        setError(data?.detail || "The session could not be ended.");
       }
-    } catch (e) {
-      console.error("Failed to end session", e);
+    } catch {
+      setError("Could not reach the server. Check your connection and try again.");
     }
   };
 
@@ -230,10 +224,11 @@ export const WordCloudHostComponent: React.FC<WordCloudHostProps> = ({ onBack, i
               onClick={startSession}
               disabled={!prompt.trim()}
               className="w-full py-3 rounded-xl font-bold text-white transition-all disabled:opacity-50"
-              style={{ background: "var(--color-brand-blue)" }}
+              style={{ background: "var(--color-brand-blue-fill)" }}
             >
               Start Word Cloud Session
             </button>
+            {error && <p role="alert" className="text-sm font-medium text-red-600">{error}</p>}
           </div>
         </GlassCard>
       </div>
@@ -258,18 +253,18 @@ return (
             {prompt}
           </h2>
           <p className="text-lg mt-1" style={{ color: "var(--color-text-secondary)" }}>
-            Join at <strong>edugames.app</strong> with PIN: <span className="font-mono text-xl text-blue-500 font-bold tracking-widest">{pin}</span>
+            Join in EduGames (<strong>{eduGamesUrl("/games/word-cloud").replace(/^https?:\/\//, "")}</strong>) with PIN: <span className="font-mono text-xl text-blue-500 font-bold tracking-widest">{pin}</span>
           </p>
         </div>
         <div className="flex gap-2">
-          <button 
+          <button
             onClick={copyPin}
             className="p-2 rounded-lg bg-gray-100 hover:bg-gray-200 text-gray-700 transition-colors"
             title="Copy PIN"
           >
             {copied ? <Check size={20} className="text-green-600" /> : <Copy size={20} />}
           </button>
-          <button 
+          <button
             onClick={endSession}
             className="px-4 py-2 rounded-lg bg-red-100 hover:bg-red-200 text-red-700 transition-colors font-semibold"
           >
@@ -277,6 +272,7 @@ return (
           </button>
         </div>
       </div>
+      {error && <p role="alert" className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{error}</p>}
 
       <div className="w-full h-96 flex items-center justify-center rounded-xl bg-gray-50/50">
         {words.length === 0 ? (

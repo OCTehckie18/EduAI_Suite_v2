@@ -1,22 +1,35 @@
 @import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  /* Brand colours: defaults, replaced at runtime by the university's own colours. */
+  --color-brand-blue: #0b4a87;
+  --color-brand-blue-mid: #1a558e;
+  --color-brand-blue-light: #32679a;
+  --color-brand-blue-dark: #083561;
+  --color-brand-blue-pale: #ebf1f5;
+  --color-brand-gold: #e8792b;
+  --color-brand-gold-light: #eb8944;
+  --color-brand-gold-bright: #ee9f66;
+  --color-brand-gold-dark: #ba6122;
+  --color-brand-gold-pale: #fdf2ea;
+  --color-brand-accent: #0f766e;
+  --color-brand-accent-light: #358c85;
+  --color-brand-accent-dark: #0b5953;
+  --color-brand-accent-pale: #e7f1f1;
+}
 
 :root {
-  font-family: 'Inter', sans-serif;
+  font-family: var(--font-sans, 'Inter', sans-serif);
   color-scheme: light;
 
-  /* Shared EduAI design tokens used by the teacher and student portals. */
-  --color-brand-blue: #264796;
-  --color-brand-blue-light: #3460c4;
-  --color-brand-blue-dark: #1c3570;
-  --color-brand-gold: #d0ae61;
-  --color-brand-gold-light: #ddb867;
   --color-surface-base: #f8fafc;
   --color-surface-card: rgba(255, 255, 255, 0.88);
   --color-surface-sidebar: rgba(255, 255, 255, 0.96);
   --color-text-primary: #0f1e45;
   --color-text-secondary: #475569;
   --color-text-muted: #64748b;
-  --color-border: rgba(38, 71, 150, 0.12);
+  --color-border: color-mix(in srgb, var(--color-brand-blue) 12%, transparent);
 }
 
 body {
@@ -37,11 +50,11 @@ body {
   background: var(--color-surface-card);
   backdrop-filter: blur(8px);
   border: 1px solid var(--color-border);
-  box-shadow: 0 4px 24px rgba(38, 71, 150, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.8);
+  box-shadow: 0 4px 24px color-mix(in srgb, var(--color-brand-blue) 8%, transparent), inset 0 1px 0 rgba(255, 255, 255, 0.8);
 }
 
 .font-display {
-  font-family: 'Poppins', 'Inter', system-ui, sans-serif;
+  font-family: var(--font-display, 'Poppins', 'Inter', system-ui, sans-serif);
 }
 
 .text-primary {
@@ -54,79 +67,4 @@ body {
 
 .text-muted {
   color: var(--color-text-muted);
-}
-
-/* Keep the Master Admin's existing layout classes, but use the shared
-   TeacherBuddy/EduGames brand palette instead of the older rose/stone theme. */
-[class*="bg-stone-950"],
-[class*="bg-stone-900"] {
-  background-color: #f8fafc !important;
-}
-
-[class*="bg-stone-800"] {
-  background-color: #e8edf8 !important;
-}
-
-[class*="hover\\:bg-stone-900"]:hover,
-[class*="hover\\:bg-stone-800"]:hover,
-[class*="hover\\:bg-stone-700"]:hover {
-  background-color: #e8edf8 !important;
-}
-
-[class*="text-stone-100"] {
-  color: #0f1e45 !important;
-}
-
-[class*="text-stone-300"] {
-  color: #334155 !important;
-}
-
-[class*="text-stone-400"],
-[class*="text-stone-500"] {
-  color: #64748b !important;
-}
-
-[class*="border-stone-"] {
-  border-color: rgba(38, 71, 150, 0.12) !important;
-}
-
-[class*="divide-stone-"] > :not([hidden]) ~ :not([hidden]) {
-  border-color: rgba(38, 71, 150, 0.1) !important;
-}
-
-[class*="bg-rose-"],
-[class*="from-rose-"] {
-  --tw-gradient-from: #264796 !important;
-  background-color: #264796 !important;
-}
-
-[class*="to-rose-"] {
-  --tw-gradient-to: #1c3570 !important;
-}
-
-[class*="text-rose-"],
-[class*="border-rose-"] {
-  color: #ddb867 !important;
-  border-color: rgba(221, 184, 103, 0.45) !important;
-}
-
-[class*="text-white"] {
-  color: #0f1e45 !important;
-}
-
-button[class*="bg-rose-"],
-button[class*="bg-rose-"] [class*="text-white"] {
-  color: #ffffff !important;
-}
-
-[class*="bg-amber-"] {
-  background-color: rgba(208, 174, 97, 0.2) !important;
-}
-
-[class*="text-amber-"] {
-  color: #ddb867 !important;
-}
-
-[class*="text-sky-"] {
-  color: #8da8e8 !important;
 }

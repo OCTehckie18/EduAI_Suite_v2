@@ -1,12 +1,25 @@
 import os
+import sys
 from pathlib import Path
+from django.core.exceptions import ImproperlyConfigured
+from django.core.management.utils import get_random_secret_key
 from dotenv import load_dotenv
 
 BASE_DIR = Path(__file__).resolve().parent.parent.parent
 load_dotenv(os.path.join(BASE_DIR, '.env'))
 
-SECRET_KEY = os.getenv('DJANGO_SECRET_KEY', 'eduai-default-insecure-key-2026')
-DEBUG = os.getenv('DJANGO_DEBUG', 'True') == 'True'
+
+def _require(name):
+    value = os.getenv(name)
+    if not value:
+        raise ImproperlyConfigured(f'Environment variable {name} must be set.')
+    return value
+
+
+# A random per-process key is used when none is configured, so no known key ever
+# signs sessions or JWTs. Production settings require an explicit value.
+SECRET_KEY = os.getenv('DJANGO_SECRET_KEY') or get_random_secret_key()
+DEBUG = os.getenv('DJANGO_DEBUG', 'False') == 'True'
 ALLOWED_HOSTS = os.getenv('DJANGO_ALLOWED_HOSTS',
                           'localhost,127.0.0.1,0.0.0.0').split(',')
 
@@ -38,11 +51,13 @@ INSTALLED_APPS = [
     'apps.quizzes',
     'apps.omr',
     'apps.slido',
+    'apps.vendor_api',
     'apps.games',
     'apps.lessons',
     'apps.calendar_app',
     'apps.mail',
     'apps.trello_app',
+    'apps.forms_app',
     'apps.reports',
     'apps.analytics',
     'apps.ai_chat',
@@ -57,6 +72,10 @@ MIDDLEWARE = [
     'django.contrib.auth.middleware.AuthenticationMiddleware',
     'django.contrib.messages.middleware.MessageMiddleware',
     'django.middleware.clickjacking.XFrameOptionsMiddleware',
+    # Refuses the API of any module the university switched off (Master Admin > Modules).
+    'apps.institution.modules.ModuleSwitchMiddleware',
+    # Times are shown in the university's own time zone (Master Admin > Grading and calendar).
+    'apps.institution.academic.UniversityTimezoneMiddleware',
 ]
 
 ROOT_URLCONF = 'config.urls'
@@ -112,8 +131,15 @@ REST_FRAMEWORK = {
         'rest_framework.authentication.SessionAuthentication',
     ],
     'DEFAULT_PERMISSION_CLASSES': [
-        'rest_framework.permissions.AllowAny',
+        'rest_framework.permissions.IsAuthenticated',
     ],
+    # Trust only the address our own edge proxy appended (the last X-Forwarded-For entry). Without this a caller
+    # rotates a made-up X-Forwarded-For per request and never meets a login or refresh limit. Set to 0 with no proxy.
+    'NUM_PROXIES': int(os.getenv('NUM_PROXIES', '1')),
+    'DEFAULT_THROTTLE_RATES': {
+        'login': os.getenv('THROTTLE_LOGIN_RATE', '10/min'),
+        'refresh': os.getenv('THROTTLE_REFRESH_RATE', '30/min'),
+    },
     'DEFAULT_FILTER_BACKENDS': [
         'django_filters.rest_framework.DjangoFilterBackend',
         'rest_framework.filters.SearchFilter',
@@ -125,6 +151,9 @@ REST_FRAMEWORK = {
 }
 
 JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', SECRET_KEY)
+
+# The locked channel EduAI support uses to manage this university's Master Admins. Empty means the channel is off.
+VENDOR_CHANNEL_SECRET = os.getenv('VENDOR_CHANNEL_SECRET', '')
 JWT_ACCESS_TOKEN_LIFETIME_MINUTES = int(
     os.getenv('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', '60'))
 JWT_REFRESH_TOKEN_LIFETIME_DAYS = int(
@@ -142,31 +171,37 @@ CORS_ALLOW_ALL_ORIGINS = DEBUG
 CORS_ALLOWED_ORIGINS = [
     origin.strip() for origin in os.getenv(
         'CORS_ALLOWED_ORIGINS',
-        'http://localhost:5173,http://localhost:5174,http://localhost:5175'
+        'http://localhost:5173,http://localhost:5174,http://localhost:5175,http://localhost:5176'
     ).split(',') if origin.strip()
 ]
 CORS_ALLOW_CREDENTIALS = True
 
-JWT_SECRET_KEY = os.getenv('JWT_SECRET_KEY', SECRET_KEY)
-JWT_ACCESS_TOKEN_LIFETIME_MINUTES = int(
-    os.getenv('JWT_ACCESS_TOKEN_LIFETIME_MINUTES', '60'))
-JWT_REFRESH_TOKEN_LIFETIME_DAYS = int(
-    os.getenv('JWT_REFRESH_TOKEN_LIFETIME_DAYS', '7'))
-
 # Shared settings consumed by the OAuth, calendar, and AI integrations as
 # they are ported from the previous backend.
 FRONTEND_URL = os.getenv('FRONTEND_URL', 'http://localhost:5173')
-GOOGLE_CLIENT_ID = os.getenv(
-    'GOOGLE_CLIENT_ID',
-    '271506689193-iitug840arohk70lo5363j0lbiqs97t9.apps.googleusercontent.com',
-)
+# Where the Master Admin portal lives: new Master Admins land here from the emailed set-password link.
+MASTER_ADMIN_URL = os.getenv('MASTER_ADMIN_URL', 'http://localhost:5175')
 GOOGLE_CLIENT_SECRET = os.getenv('GOOGLE_CLIENT_SECRET', '')
+# Where Google sends the user back after they allow calendar access. It must be listed as an
+# authorised redirect URI on the Google OAuth client.
 GOOGLE_CALENDAR_REDIRECT_URI = os.getenv(
     'GOOGLE_CALENDAR_REDIRECT_URI',
-    'http://localhost:8000/api/v1/auth/google-calendar/callback',
+    'http://localhost:8000/api/v1/calendar/google/callback',
 )
+# Key that encrypts the stored Google refresh tokens (a Fernet key: python -c "from cryptography.fernet
+# import Fernet; print(Fernet.generate_key().decode())"). Required outside development.
+CALENDAR_TOKEN_KEY = os.getenv('CALENDAR_TOKEN_KEY', '')
 GROQ_API_KEY = os.getenv('GROQ_API_KEY', '')
 REDIS_URL = os.getenv('REDIS_URL', '')
+
+TESTING = 'test' in sys.argv
+
+# Local memory by default. Production points both caches at Redis (production.py) so every worker shares them.
+CACHES = {
+    'default': {'BACKEND': 'django.core.cache.backends.locmem.LocMemCache'},
+    # The university settings; see apps/institution/cache.py. Not cached while running tests.
+    'settings': {'BACKEND': 'django.core.cache.backends.dummy.DummyCache' if TESTING else 'django.core.cache.backends.locmem.LocMemCache', 'LOCATION': 'university-settings'},
+}
 
 # Celery Configuration
 CELERY_BROKER_URL = os.getenv('REDIS_URL', 'redis://localhost:6379/0')

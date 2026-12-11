@@ -10,18 +10,18 @@ import {
   MapPin,
   MessageSquare,
   RefreshCw,
-  Sparkles,
   User,
   Users,
 } from "lucide-react";
 import { GlassCard } from "../../shared/components/GlassCard";
 
+import { API_BASE_URL } from "../../shared/utils/apiConfig";
 const get_user = () => {
   const storedUser = localStorage.getItem("user");
   return storedUser ? JSON.parse(storedUser) : null;
 };
 
-const API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:8000'}`;
+
 const CURRENT_STUDENT = get_user()?.name || "Student";
 
 const getAuthHeaders = async (): Promise<Record<string, string>> => {
@@ -62,6 +62,7 @@ type Appointment = {
   reviewed_at?: string | null;
   reviewed_by?: string | null;
   notes?: string | null;
+  booked_by_teacher?: boolean;
 };
 
 type TeacherGroup = {
@@ -173,8 +174,8 @@ export const AppointmentBookingPage: React.FC = () => {
     try {
       const headers = await getAuthHeaders();
       const [courseResponse, appointmentResponse] = await Promise.all([
-        fetch(`${API_URL}/courses/`, { headers }),
-        fetch(`${API_URL}/appointments/student/${encodeURIComponent(CURRENT_STUDENT)}`, { headers }),
+        fetch(`${API_BASE_URL}/courses/`, { headers }),
+        fetch(`${API_BASE_URL}/appointments/student/${encodeURIComponent(CURRENT_STUDENT)}`, { headers }),
       ]);
 
       if (!courseResponse.ok) {
@@ -218,7 +219,7 @@ export const AppointmentBookingPage: React.FC = () => {
     setNotice(null);
 
     try {
-      const response = await fetch(`${API_URL}/appointments/`, {
+      const response = await fetch(`${API_BASE_URL}/appointments/`, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -226,7 +227,7 @@ export const AppointmentBookingPage: React.FC = () => {
         },
         body: JSON.stringify({
           student_name: CURRENT_STUDENT,
-          student_email: get_user()?.email || get_user()?.sub || "student@christuniversity.in",
+          student_email: get_user()?.email || get_user()?.sub || "",
           teacher_name: selectedTeacher.teacher_name,
           meeting_mode: mode,
           time_slot: `${preferredDate} ${preferredTime}`.trim(),
@@ -275,12 +276,11 @@ export const AppointmentBookingPage: React.FC = () => {
   };
 
   return (
-    <div className="space-y-6 animate-fade-in">
+    <div className="space-y-6">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <div className="inline-flex items-center gap-2 rounded-full px-3 py-1 text-[10px] font-bold uppercase tracking-widest"
-            style={{ background: "rgba(208,174,97,0.12)", color: "var(--color-brand-gold-dark)" }}>
-            <Sparkles size={12} />
+            style={{ background: "color-mix(in srgb, var(--color-brand-gold) 12%, transparent)", color: "var(--color-brand-gold-dark)" }}>
             Student Appointment Center
           </div>
           <h1 className="mt-3 text-2xl font-bold" style={{ color: "var(--color-text-primary)", fontFamily: "var(--font-display)" }}>
@@ -336,13 +336,13 @@ export const AppointmentBookingPage: React.FC = () => {
                       onClick={() => setSelectedTeacherName(teacher.teacher_name)}
                       className={`text-left rounded-2xl p-4 transition-all border ${active ? "shadow-lg" : "hover:shadow-sm"}`}
                       style={{
-                        background: active ? "rgba(38,71,150,0.06)" : "var(--color-surface-base)",
-                        borderColor: active ? "rgba(38,71,150,0.28)" : "var(--color-border)",
+                        background: active ? "color-mix(in srgb, var(--color-brand-blue) 6%, transparent)" : "var(--color-surface-base)",
+                        borderColor: active ? "color-mix(in srgb, var(--color-brand-blue) 28%, transparent)" : "var(--color-border)",
                       }}
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="w-11 h-11 rounded-xl flex items-center justify-center text-white font-bold shrink-0"
-                          style={{ background: "linear-gradient(135deg, #264796, #3460c4)" }}>
+                          style={{ background: "linear-gradient(135deg, var(--color-brand-blue-fill), var(--color-brand-blue-fill-2))" }}>
                           {teacher.teacher_name.split(" ").map((part) => part[0]).join("").slice(0, 2)}
                         </div>
                         {active && <ChevronRight size={16} style={{ color: "var(--color-brand-blue)" }} />}
@@ -353,7 +353,7 @@ export const AppointmentBookingPage: React.FC = () => {
                       </p>
                       <div className="mt-3 flex flex-wrap gap-2">
                         {teacher.courses.slice(0, 2).map((course) => (
-                          <span key={course.id} className="badge text-[10px]" style={{ background: "rgba(38,71,150,0.08)", color: "var(--color-brand-blue)" }}>
+                          <span key={course.id} className="badge text-[10px]" style={{ background: "color-mix(in srgb, var(--color-brand-blue) 8%, transparent)", color: "var(--color-brand-blue)" }}>
                             {course.code}
                           </span>
                         ))}
@@ -388,7 +388,7 @@ export const AppointmentBookingPage: React.FC = () => {
                         onClick={() => setMode(item)}
                         className="rounded-xl px-4 py-3 text-sm font-semibold transition-all"
                         style={{
-                          background: mode === item ? "linear-gradient(135deg, #264796, #3460c4)" : "rgba(100,116,139,0.08)",
+                          background: mode === item ? "linear-gradient(135deg, var(--color-brand-blue-fill), var(--color-brand-blue-fill-2))" : "rgba(100,116,139,0.08)",
                           color: mode === item ? "white" : "var(--color-text-secondary)",
                         }}
                       >
@@ -400,7 +400,7 @@ export const AppointmentBookingPage: React.FC = () => {
 
                 <label className="space-y-2">
                   <span className="text-xs font-semibold uppercase tracking-widest" style={{ color: "var(--color-text-muted)" }}>Selected Teacher</span>
-                  <div className="rounded-xl px-4 py-3 border" style={{ borderColor: "var(--color-border)", background: "rgba(38,71,150,0.03)" }}>
+                  <div className="rounded-xl px-4 py-3 border" style={{ borderColor: "var(--color-border)", background: "color-mix(in srgb, var(--color-brand-blue) 3%, transparent)" }}>
                     <p className="text-sm font-bold" style={{ color: "var(--color-text-primary)" }}>{selectedTeacher?.teacher_name ?? "No teacher selected"}</p>
                     <p className="text-[11px] mt-0.5" style={{ color: "var(--color-text-muted)" }}>
                       {selectedTeacher?.courses.map((course) => course.code).join(" · ") || "Choose a teacher above"}
@@ -502,7 +502,7 @@ export const AppointmentBookingPage: React.FC = () => {
                 <p>Booking requests are saved to the shared backend so teacher approvals update the same record.</p>
               </div>
               <div className="flex items-start gap-3">
-                <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "rgba(208,174,97,0.12)", color: "#d97706" }}>2</span>
+                <span className="w-7 h-7 rounded-full flex items-center justify-center shrink-0" style={{ background: "color-mix(in srgb, var(--color-brand-gold) 12%, transparent)", color: "#d97706" }}>2</span>
                 <p>Use the refresh button below to manually sync statuses from the teacher portal.</p>
               </div>
               <button
@@ -531,6 +531,7 @@ export const AppointmentBookingPage: React.FC = () => {
                         <div>
                           <p className="text-sm font-bold" style={{ color: "var(--color-text-primary)" }}>{appointment.teacher_name}</p>
                           <p className="text-[11px] mt-0.5" style={{ color: "var(--color-text-muted)" }}>{appointment.agenda}</p>
+                          {appointment.booked_by_teacher && <span className="mt-1 inline-block rounded-full bg-blue-50 px-2 py-0.5 text-[10px] font-bold text-blue-800">Booked by your teacher</span>}
                         </div>
                         <span className="badge text-[10px]" style={{ background: meta.bg, color: meta.color }}>
                           {meta.label}
@@ -556,7 +557,7 @@ export const AppointmentBookingPage: React.FC = () => {
                         <button
                           onClick={() => handleReschedule(appointment)}
                           className="mt-3 w-full btn btn-primary text-[10px] font-black uppercase tracking-widest py-2 h-auto"
-                          style={{ background: "linear-gradient(135deg, #264796, #3460c4)" }}
+                          style={{ background: "linear-gradient(135deg, var(--color-brand-blue-fill), var(--color-brand-blue-fill-2))" }}
                         >
                           <RefreshCw size={12} strokeWidth={3} /> Reschedule Meeting
                         </button>

@@ -18,15 +18,16 @@ import {
 } from "lucide-react";
 import { GlassCard } from "../../shared/components/GlassCard";
 
-const API_URL = `${import.meta.env.VITE_API_URL || 'http://localhost:8000'}`;
 
+
+import { API_BASE_URL } from "../../shared/utils/apiConfig";
 type Course = {
   id: number;
   code: string;
   name: string;
   batch: string;
   students: number;
-  progress: number;
+  progress: number | null;
   color: string;
   description: string;
   enrollment_code?: string | null;
@@ -83,7 +84,7 @@ const getAssignmentStatus = (dueDate: string) => {
 const getFileUrl = (path?: string | null) => {
   if (!path) return "";
   const normalized = path.replace(/\\/g, "/");
-  return normalized.startsWith("http") ? normalized : `${API_URL}${normalized.startsWith("/") ? normalized : `/${normalized}`}`;
+  return normalized.startsWith("http") ? normalized : `${API_BASE_URL}${normalized.startsWith("/") ? normalized : `/${normalized}`}`;
 };
 
 export const StudentClassrooms: React.FC = () => {
@@ -99,6 +100,25 @@ export const StudentClassrooms: React.FC = () => {
   const [error, setError] = useState<string | null>(null);
   const [selectedFiles, setSelectedFiles] = useState<Record<number, File[]>>({});
   const [submittedAssignmentIds, setSubmittedAssignmentIds] = useState<number[]>([]);
+  const [gradesByAssignment, setGradesByAssignment] = useState<Record<number, { grade: number | null; max: number; submissionId: number }>>({});
+  const [markingByAssignment, setMarkingByAssignment] = useState<Record<number, { feedback: string; criteria: { id: number; label: string; max_score: number; score: number | null; comment: string }[] } | 'none' | 'error'>>({});
+  const toggleMarking = async (assignmentId: number, submissionId: number) => {
+    if (markingByAssignment[assignmentId]) {
+      setMarkingByAssignment(({ [assignmentId]: _gone, ...rest }) => rest);
+      return;
+    }
+    try {
+      const res = await fetch(`${API_BASE_URL}/submissions/my-evaluation/${submissionId}`);
+      if (res.status === 404) return setMarkingByAssignment((m) => ({ ...m, [assignmentId]: "none" }));
+      if (!res.ok) return setMarkingByAssignment((m) => ({ ...m, [assignmentId]: "error" }));
+      const data = await res.json();
+      setMarkingByAssignment((m) => ({ ...m, [assignmentId]: { feedback: data.feedback, criteria: data.criteria } }));
+    } catch {
+      setMarkingByAssignment((m) => ({ ...m, [assignmentId]: "error" }));
+    }
+  };
+  const [flash, setFlash] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [joinError, setJoinError] = useState("");
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [joinCode, setJoinCode] = useState("");
   const [registrationNumber, setRegistrationNumber] = useState("");
@@ -115,9 +135,7 @@ export const StudentClassrooms: React.FC = () => {
   };
 
   const loadCourses = async (): Promise<Course[]> => {
-    const user = get_user();
-    const studentName = user.name;
-    const response = await fetch(`${API_URL}/api/dashboard/student-summary?student_name=${encodeURIComponent(studentName)}`);
+    const response = await fetch(`${API_BASE_URL}/dashboard/student-summary`);
     if (!response.ok) {
       throw new Error(`Failed to load classrooms (${response.status})`);
     }
@@ -130,11 +148,11 @@ export const StudentClassrooms: React.FC = () => {
 
   const loadCourseData = async (courseId: number) => {
     const [announcementData, assignmentData] = await Promise.all([
-      fetch(`${API_URL}/announcements/${courseId}`).then(response => {
+      fetch(`${API_BASE_URL}/announcements/${courseId}`).then(response => {
         if (!response.ok) throw new Error(`Failed to load announcements (${response.status})`);
         return response.json();
       }),
-      fetch(`${API_URL}/assignments/${courseId}`).then(response => {
+      fetch(`${API_BASE_URL}/assignments/${courseId}`).then(response => {
         if (!response.ok) throw new Error(`Failed to load assignments (${response.status})`);
         return response.json();
       }),
@@ -147,18 +165,21 @@ export const StudentClassrooms: React.FC = () => {
       assignmentsList.sort((a, b) => b.id - a.id);
       setAssignments(assignmentsList);
       const submissionsPromises = assignmentsList.map((a) =>
-         fetch(`${API_URL}/submissions/${a.id}`).then(res => res.json().catch(() => []))
+         fetch(`${API_BASE_URL}/submissions/${a.id}`).then(res => res.json().catch(() => []))
       );
       const allSubmissions = await Promise.all(submissionsPromises);
       const submittedIds: number[] = [];
-      const user = get_user();
-      const studentName = user.name;
+      const grades: Record<number, { grade: number | null; max: number; submissionId: number }> = {};
+      // The server only returns this student's own submissions, so any row means "submitted".
       assignmentsList.forEach((a, i) => {
-         if (Array.isArray(allSubmissions[i]) && allSubmissions[i].some((sub: any) => sub.student_name === studentName)) {
+         const mine = Array.isArray(allSubmissions[i]) ? allSubmissions[i][0] : undefined;
+         if (mine) {
             submittedIds.push(a.id);
+            grades[a.id] = { grade: mine.grade ?? null, max: mine.max_points ?? a.max_points ?? 100, submissionId: mine.id };
          }
       });
       setSubmittedAssignmentIds(submittedIds);
+      setGradesByAssignment(grades);
     } else {
       setAssignments([]);
       setSubmittedAssignmentIds([]);
@@ -186,9 +207,13 @@ export const StudentClassrooms: React.FC = () => {
 
     try {
       const data = await loadCourses();
-      const nextSelectedId = selectedId && data.some(course => course.id === selectedId)
-        ? selectedId
-        : data[0]?.id ?? null;
+      // A link from the dashboard names the course to open; otherwise keep the current one, or the first.
+      const wanted = (location.state as { courseId?: number } | null)?.courseId;
+      const nextSelectedId = wanted && data.some(course => course.id === wanted)
+        ? wanted
+        : selectedId && data.some(course => course.id === selectedId)
+          ? selectedId
+          : data[0]?.id ?? null;
 
       if (nextSelectedId) {
         setSelectedId(nextSelectedId);
@@ -215,24 +240,26 @@ export const StudentClassrooms: React.FC = () => {
         formData.append("files", file);
       }
       
-      const response = await fetch(`${API_URL}/submissions/${assignmentId}`, {
+      const response = await fetch(`${API_BASE_URL}/submissions/${assignmentId}`, {
         method: "POST",
         body: formData
       });
       
       if (!response.ok) {
-        throw new Error("Failed to submit assignment.");
+        const body = await response.json().catch(() => ({}));
+        throw new Error(body.detail || body.error?.message || "Failed to submit assignment.");
       }
-      
-      alert("Assignment submitted successfully!");
+
+      setFlash({ kind: "ok", text: "Your work was handed in." });
       setSubmittedAssignmentIds(prev => Array.from(new Set([...prev, assignmentId])));
       setSelectedFiles(prev => {
         const next = { ...prev };
         delete next[assignmentId];
         return next;
       });
+      void refresh(); // progress and counts change once work is handed in
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Could not upload work");
+      setFlash({ kind: "error", text: err instanceof Error ? err.message : "Your work could not be uploaded." });
     }
   };
 
@@ -240,7 +267,7 @@ export const StudentClassrooms: React.FC = () => {
     try {
       const user = get_user();
       const studentName = user.name;
-      const response = await fetch(`${API_URL}/submissions/assignment/${assignmentId}/student/${encodeURIComponent(studentName)}`, {
+      const response = await fetch(`${API_BASE_URL}/submissions/assignment/${assignmentId}/student/${encodeURIComponent(studentName)}`, {
         method: "DELETE"
       });
 
@@ -248,17 +275,19 @@ export const StudentClassrooms: React.FC = () => {
         throw new Error("Failed to unsubmit assignment.");
       }
 
-      alert("Assignment unsubmitted successfully!");
+      setFlash({ kind: "ok", text: "Your work was withdrawn." });
       setSubmittedAssignmentIds(prev => prev.filter(id => id !== assignmentId));
+      void refresh();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Could not unsubmit work");
+      setFlash({ kind: "error", text: err instanceof Error ? err.message : "Your work could not be withdrawn." });
     }
   };
 
   const handleJoinByCode = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (joinCode.length !== 6) {
-      alert("Please enter a valid 6-character code.");
+    const code = joinCode.trim();
+    if (code.length < 4) {
+      setJoinError("Enter the class code your teacher gave you.");
       return;
     }
 
@@ -280,7 +309,7 @@ export const StudentClassrooms: React.FC = () => {
         );
       }
 
-      const response = await fetch(`${API_URL}/students/enroll/code?enrollment_code=${joinCode}`, {
+      const response = await fetch(`${API_BASE_URL}/students/enroll/code?enrollment_code=${encodeURIComponent(code)}`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
@@ -297,12 +326,13 @@ export const StudentClassrooms: React.FC = () => {
         throw new Error(errData.detail);
       }
 
-      alert("Successfully joined the class!");
+      setFlash({ kind: "ok", text: "You joined the class." });
+      setJoinError("");
       setShowJoinModal(false);
       setJoinCode("");
       refresh();
     } catch (err) {
-      alert(err instanceof Error ? err.message : "Error joining class.");
+      setJoinError(err instanceof Error ? err.message : "Could not join the class.");
     } finally {
       setIsJoining(false);
     }
@@ -310,6 +340,8 @@ export const StudentClassrooms: React.FC = () => {
 
 
   useEffect(() => {
+    const tab = (location.state as { tab?: "assignments" | "announcements" } | null)?.tab;
+    if (tab) setActiveTab(tab);
     refresh();
   }, []);
 
@@ -317,7 +349,7 @@ export const StudentClassrooms: React.FC = () => {
     const requestedJoinCode = (location.state as { joinCode?: string } | null)?.joinCode;
     if (requestedJoinCode) {
       setJoinCode(requestedJoinCode.toUpperCase());
-      setShowJoinModal(true);
+      setJoinError(""); setShowJoinModal(true);
     }
   }, [location.state]);
 
@@ -333,7 +365,13 @@ export const StudentClassrooms: React.FC = () => {
   );
 
   return (
-    <div className="space-y-6 animate-fade-in-up">
+    <div className="space-y-6">
+      {flash && (
+        <div role={flash.kind === "error" ? "alert" : "status"} className={`fixed bottom-4 right-4 z-50 flex max-w-sm items-start gap-3 rounded-xl border px-4 py-3 text-sm font-medium shadow-lg ${flash.kind === "error" ? "border-red-200 bg-red-50 text-red-700" : "border-green-200 bg-green-50 text-green-700"}`}>
+          <span>{flash.text}</span>
+          <button type="button" onClick={() => setFlash(null)} className="font-bold hover:underline">Dismiss</button>
+        </div>
+      )}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
           <h1 className="text-2xl font-bold font-display" style={{ color: "var(--color-text-primary)" }}>
@@ -356,7 +394,7 @@ export const StudentClassrooms: React.FC = () => {
           </div>
           <button
             type="button"
-            onClick={() => setShowJoinModal(true)}
+            onClick={() => { setJoinError(""); setShowJoinModal(true); }}
             className="btn bg-brand-blue hover:bg-blue-700 text-white shadow-lg shadow-blue-500/20 px-6 flex items-center gap-2"
           >
             <BookOpen size={18} /> Join a Class
@@ -401,7 +439,7 @@ export const StudentClassrooms: React.FC = () => {
         <GlassCard className="p-5">
           <p className="text-xs font-bold uppercase tracking-widest text-slate-500">Progress</p>
           <p className="mt-2 text-3xl font-extrabold" style={{ color: "var(--color-text-primary)" }}>
-            {selectedCourse?.progress ?? 0}%
+            {selectedCourse?.progress == null ? "—" : `${selectedCourse.progress}%`}
           </p>
         </GlassCard>
       </div>
@@ -453,10 +491,10 @@ export const StudentClassrooms: React.FC = () => {
 
                   <div className="mt-4 space-y-2">
                     <div className="flex items-center justify-between text-xs font-semibold" style={{ color: "var(--color-text-secondary)" }}>
-                      <span style={{ color: course.color }}>{course.progress}% progress</span>
+                      <span style={{ color: course.color }}>{course.progress == null ? "No assignments yet" : `${course.progress}% progress`}</span>
                     </div>
                     <div className="h-2 rounded-full bg-slate-200">
-                      <div className="h-2 rounded-full" style={{ width: `${course.progress}%`, background: course.color }} />
+                      <div className="h-2 rounded-full" style={{ width: `${course.progress ?? 0}%`, background: course.color }} />
                     </div>
                   </div>
                 </GlassCard>
@@ -486,7 +524,7 @@ export const StudentClassrooms: React.FC = () => {
                 <div
                   className="p-6 text-white"
                   style={{
-                    background: `linear-gradient(135deg, ${selectedCourse.color}, #1c3570)`,
+                    background: `linear-gradient(135deg, ${selectedCourse.color}, var(--color-brand-blue-dark))`,
                   }}
                 >
                   <div className="flex flex-col gap-6 md:flex-row md:items-end md:justify-between">
@@ -533,12 +571,12 @@ export const StudentClassrooms: React.FC = () => {
                   <div className="mt-6">
                     <div className="mb-2 flex items-center justify-between text-xs font-semibold text-white/80">
                       <span>Course progress</span>
-                      <span>{selectedCourse.progress}%</span>
+                      <span>{selectedCourse.progress == null ? "No assignments yet" : `${selectedCourse.progress}%`}</span>
                     </div>
                     <div className="h-2 rounded-full bg-white/15">
                       <div
                         className="h-2 rounded-full bg-white"
-                        style={{ width: `${selectedCourse.progress}%` }}
+                        style={{ width: `${selectedCourse.progress ?? 0}%` }}
                       />
                     </div>
                   </div>
@@ -758,9 +796,14 @@ export const StudentClassrooms: React.FC = () => {
                                           <label className="inline-flex items-center justify-center gap-2 rounded-full border border-indigo-200 bg-white px-3 py-2 text-indigo-600 transition-colors hover:bg-indigo-50 cursor-pointer text-xs font-bold w-full text-center">
                                             <Paperclip size={14} className="shrink-0" />
                                             <span>Add Files</span>
-                                            <input type="file" className="hidden" multiple accept=".pdf,.doc,.docx,.png,.jpg,.jpeg,.zip" onChange={(e) => {
+                                            <input type="file" className="hidden" multiple accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document" onChange={(e) => {
                                                 if (e.target.files) {
-                                                    const files = Array.from(e.target.files);
+                                                    const all = Array.from(e.target.files);
+                                                    const files = all.filter((f) => /\.(pdf|docx)$/i.test(f.name));
+                                                    if (files.length < all.length) {
+                                                        setFlash({ kind: "error", text: "Only PDF or Word (.docx) files can be submitted. Other files were skipped." });
+                                                    }
+                                                    e.target.value = "";
                                                     setSelectedFiles(prev => ({ 
                                                        ...prev, 
                                                        [assignment.id]: [...(prev[assignment.id] || []), ...files] 
@@ -811,17 +854,46 @@ export const StudentClassrooms: React.FC = () => {
                                       <div className="flex shrink-0 flex-col gap-2 text-sm">
                                           <div className="inline-flex items-center justify-center gap-2 rounded-full bg-green-100 text-green-800 px-4 py-2 font-bold opacity-100 shadow-sm">
                                             <CheckCircle2 size={16} />
-                                            <span>Work Submitted</span>
+                                            <span>
+                                              {gradesByAssignment[assignment.id]?.grade != null
+                                                ? `Graded: ${gradesByAssignment[assignment.id].grade} / ${gradesByAssignment[assignment.id].max}`
+                                                : "Work Submitted · awaiting grade"}
+                                            </span>
                                           </div>
-                                          <button 
+                                          {gradesByAssignment[assignment.id]?.grade != null && (
+                                            <button
+                                              onClick={() => toggleMarking(assignment.id, gradesByAssignment[assignment.id].submissionId)}
+                                              className="inline-flex items-center justify-center rounded-full border border-blue-200 bg-blue-50 px-4 py-2 text-blue-700 text-xs font-bold hover:bg-blue-100"
+                                            >
+                                              {markingByAssignment[assignment.id] ? "Hide feedback" : "View feedback"}
+                                            </button>
+                                          )}
+                                          {gradesByAssignment[assignment.id]?.grade == null && <button 
                                             onClick={() => handleUnsubmit(assignment.id)}
                                             className="inline-flex items-center justify-center gap-2 rounded-full border border-red-200 bg-red-50 px-4 py-2 text-red-600 text-xs font-bold hover:bg-red-100 transition-all shadow-sm"
                                           >
                                             <Trash2 size={14} />
                                             <span>Unsubmit</span>
-                                          </button>
+                                          </button>}
                                       </div>
                                     </div>
+                                    {(() => {
+                                      const m = markingByAssignment[assignment.id];
+                                      if (!m) return null;
+                                      if (m === "none") return <p className="mt-3 text-sm" style={{ color: "var(--color-text-secondary)" }}>Your teacher gave this a mark without a rubric breakdown.</p>;
+                                      if (m === "error") return <p role="alert" className="mt-3 text-sm text-red-600">Could not load the feedback. Try again.</p>;
+                                      return (
+                                        <div className="mt-4 space-y-2 border-t pt-3 text-sm" style={{ borderColor: "var(--color-border)" }}>
+                                          {m.criteria.map((c) => (
+                                            <div key={c.id}>
+                                              <div className="flex justify-between font-semibold"><span>{c.label}</span><span>{c.score} / {c.max_score}</span></div>
+                                              {c.comment && <p style={{ color: "var(--color-text-secondary)" }}>{c.comment}</p>}
+                                            </div>
+                                          ))}
+                                          {m.feedback && <p className="rounded-lg bg-blue-50 p-3 text-blue-900">{m.feedback}</p>}
+                                        </div>
+                                      );
+                                    })()}
                                   </GlassCard>
                                 )
                               })}
@@ -884,7 +956,7 @@ export const StudentClassrooms: React.FC = () => {
         </div>
       </div>
       {showJoinModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-200">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-fade-in">
           <div className="bg-white border border-slate-200 rounded-3xl p-8 w-full max-w-sm shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)]">
             <div className="flex justify-between items-center mb-6">
               <h3 className="font-extrabold text-2xl text-slate-800">Join Classroom</h3>
@@ -893,14 +965,14 @@ export const StudentClassrooms: React.FC = () => {
             
             <form onSubmit={handleJoinByCode} className="space-y-6">
               <div className="text-center">
-                <p className="text-sm text-slate-600 mb-4">Enter the 6-character code provided by your teacher to enroll instantly.</p>
+                <p className="text-sm text-slate-600 mb-4">Enter the class code your teacher gave you, for example BK92X1 or EDU-7K2M9QXA.</p>
                 <input 
                   type="text" 
-                  maxLength={6}
+                  maxLength={20}
                   value={joinCode}
-                  onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+                  onChange={(e) => setJoinCode(e.target.value.toUpperCase().replace(/\s+/g, ""))}
                   placeholder="EX: BK92X1"
-                  className="w-full text-center text-3xl font-black tracking-[0.2em] bg-slate-50 border-2 border-slate-200 rounded-2xl p-5 focus:border-brand-blue focus:ring-4 focus:ring-brand-blue/10 outline-none transition-all placeholder:text-slate-300 uppercase"
+                  className="w-full text-center text-2xl font-black tracking-[0.15em] bg-slate-50 border-2 border-slate-200 rounded-2xl p-5 focus:border-brand-blue focus:ring-4 focus:ring-brand-blue/10 outline-none transition-all placeholder:text-slate-300 uppercase"
                 />
               </div>
 
@@ -922,9 +994,10 @@ export const StudentClassrooms: React.FC = () => {
                 </div>
               )}
 
-              <button 
-                type="submit" 
-                disabled={isJoining || joinCode.length !== 6}
+              {joinError && <p role="alert" className="text-sm font-medium text-red-600">{joinError}</p>}
+              <button
+                type="submit"
+                disabled={isJoining || joinCode.trim().length < 4}
                 className="w-full bg-brand-blue hover:bg-blue-700 disabled:bg-slate-300 text-white shadow-xl shadow-blue-500/30 py-4 rounded-2xl font-bold text-lg transition-all hover:-translate-y-1 flex items-center justify-center gap-2"
               >
                 {isJoining ? <Loader2 size={24} className="animate-spin" /> : "Verify & Enroll"}

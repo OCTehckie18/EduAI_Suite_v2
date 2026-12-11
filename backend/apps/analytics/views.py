@@ -6,7 +6,7 @@ from django.utils import timezone
 from django.db.models import Q, Avg, Count
 from rest_framework import status
 from rest_framework.parsers import FormParser, MultiPartParser, JSONParser
-from rest_framework.permissions import AllowAny
+
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
@@ -20,6 +20,7 @@ from apps.omr.models import OMRSubmission
 from apps.lessons.models import Lesson
 from apps.calendar_app.models import CalendarEvent
 from apps.reports.models import Report
+from apps.core.access import is_master_admin
 from apps.mail.models import MailHistory
 from apps.games.models import ChainAnswerGame
 
@@ -73,114 +74,226 @@ def format_relative_time(dt):
     return "Just now"
 
 
+def _marking_queue(classrooms_qs):
+    """Handed-in work waiting for a mark: the total, and the assignments with the most waiting."""
+    waiting = Submission.objects.filter(assignment__course__in=classrooms_qs, grade__isnull=True)
+    rows = (
+        waiting.values("assignment_id", "assignment__title", "assignment__course_id", "assignment__course__subject_code")
+        .annotate(n=Count("id")).order_by("-n", "assignment_id")[:5]
+    )
+    return {
+        "total": waiting.count(),
+        "items": [
+            {"assignmentId": r["assignment_id"], "title": r["assignment__title"] or "Untitled", "courseId": r["assignment__course_id"],
+             "courseCode": r["assignment__course__subject_code"], "waiting": r["n"]}
+            for r in rows
+        ],
+    }
+
+
+def _due_soon(classrooms_qs):
+    """Assignments due in the next 7 days with how many students have handed in so far."""
+    from apps.calendar_app.feed import parse_when
+
+    now = timezone.now()
+    today = timezone.localdate()
+    candidates = (
+        Assignment.objects.filter(course__in=classrooms_qs, due_date__gte=today.isoformat(), due_date__lt=(today + timedelta(days=8)).isoformat())
+        .select_related("course").annotate(handed_in=Count("submissions"))
+    )
+    enrolled = {
+        r["classroom_id"]: r["n"]
+        for r in Enrollment.objects.filter(classroom__in=classrooms_qs, is_active=True).values("classroom_id").annotate(n=Count("id"))
+    }
+    items = []
+    for asgn in candidates:
+        due, all_day = parse_when(asgn.due_date)
+        if due is None:
+            continue
+        deadline = due + timedelta(days=1) if all_day else due
+        if deadline < now or deadline > now + timedelta(days=7):
+            continue
+        items.append((deadline, {
+            "assignmentId": asgn.id, "title": asgn.title or "Untitled", "courseId": asgn.course_id, "courseCode": asgn.course.subject_code,
+            "dueAt": timezone.localtime(due).isoformat(), "dueIsDateOnly": all_day,
+            "handedIn": asgn.handed_in, "enrolled": enrolled.get(asgn.course_id, 0),
+        }))
+    return [item for _, item in sorted(items, key=lambda pair: pair[0])[:5]]
+
+
+def _exam_results(classrooms_qs):
+    """The most recent exams with how many students finished, the average, and how many were flagged."""
+    rows = (
+        Exam.objects.filter(course__in=classrooms_qs).select_related("course")
+        .annotate(
+            finished=Count("attempts", filter=Q(attempts__status__in=["submitted", "pending_review"])),
+            flagged=Count("attempts", filter=Q(attempts__status="flagged")),
+            average=Avg("attempts__score", filter=Q(attempts__status="submitted")),
+        ).order_by("-created_at")[:3]
+    )
+    return [
+        {"examId": e.id, "title": e.title or "Untitled exam", "courseCode": e.course.subject_code, "status": e.status,
+         "finished": e.finished, "flagged": e.flagged, "average": round(e.average, 1) if e.average is not None else None}
+        for e in rows
+    ]
+
+
+def _recent_activity(user, classrooms_qs, color_map):
+    """What happened in this teacher's own classes lately (newest first), not everyone's audit log."""
+    entries = []
+    for sub in Submission.objects.filter(assignment__course__in=classrooms_qs).select_related("assignment", "student").order_by("-created_at")[:4]:
+        who = sub.student.full_name if sub.student_id else (sub.student_name or "A student")
+        entries.append((sub.created_at, f"{who} submitted {sub.assignment.title or 'an assignment'}", "CheckCircle2", color_map["appointment"]))
+    for enrol in Enrollment.objects.filter(classroom__in=classrooms_qs, is_active=True).select_related("student", "classroom").order_by("-enrolled_at")[:4]:
+        entries.append((enrol.enrolled_at, f"{enrol.student.full_name} joined {enrol.classroom.name}", "Users", color_map["course"]))
+    for exam in Exam.objects.filter(course__in=classrooms_qs).order_by("-created_at")[:4]:
+        entries.append((exam.created_at, f"Exam created: {exam.title or 'Untitled'}", "BrainCircuit", color_map["omr"]))
+    mail = MailHistory.objects.all() if is_master_admin(user) else MailHistory.objects.filter(owner=user)
+    for item in mail.order_by("-sent_at")[:4]:
+        entries.append((item.sent_at, f"Mail sent: {item.subject or 'No subject'} ({item.recipient_count})", "BookOpen", color_map["mail"]))
+    reports = Report.objects.all() if is_master_admin(user) else Report.objects.filter(owner=user)
+    for item in reports.order_by("-generated_at")[:4]:
+        entries.append((item.generated_at, f"Report generated: {item.name or item.type or 'Report'}", "Activity", color_map["default"]))
+    entries.sort(key=lambda e: e[0], reverse=True)
+    return [
+        {"text": text, "time": format_relative_time(when), "icon": icon, "color": color}
+        for when, text, icon, color in entries[:4]
+    ]
+
+
+def _pending_appointments(user):
+    """Pending meeting requests addressed to this teacher (exact name match, as the appointment screen uses)."""
+    from apps.appointments.views import _normalize_name
+
+    pending = Appointment.objects.filter(status="pending").order_by("-id")
+    if not is_master_admin(user):
+        wanted = _normalize_name(user.full_name)
+        pending = [a for a in pending if _normalize_name(a.teacher_name) == wanted]
+    return [
+        {
+            "id": a.id,
+            "studentName": a.student_name or "Student",
+            "agenda": a.agenda or "Appointment request",
+            "timeSlot": a.time_slot or "Time pending",
+            "status": a.status,
+        }
+        for a in list(pending)[:5]
+    ]
+
+
+SCHEDULE_CODES = {"custom": "EVENT", "appointment": "APT", "assignment": "DUE"}
+
+
+def _schedule_and_counts(user, classrooms_qs):
+    """Today's dated items and this week's meeting/event count.
+
+    Only items that really have a date and time appear (events, meetings, assignment deadlines), in the
+    campus time zone. Exams and lessons are not listed because nothing records when they happen. The
+    database does the date filtering, so the cost does not grow with the length of a teacher's history.
+    """
+    from apps.calendar_app.feed import HIDDEN_APPOINTMENT_STATUSES, course_ids_for, custom_events_for, parse_when
+    from datetime import time as clock
+
+    now = timezone.localtime()
+    today = now.date()
+    week_end = today + timedelta(days=7)
+    day_start = timezone.make_aware(datetime.combine(today, clock.min))
+    window_end = timezone.make_aware(datetime.combine(week_end, clock.min))
+
+    todays, week_count = [], 0  # todays: (start, end, title, source, location, all_day, course_id)
+    for ev in custom_events_for(user, course_ids_for(user)).filter(start_time__gte=day_start, start_time__lt=window_end):
+        start = timezone.localtime(ev.start_time)
+        week_count += 1
+        if start.date() == today:
+            end = timezone.localtime(ev.end_time) if ev.end_time else start
+            todays.append((start, end, ev.title, "custom", ev.location or "", ev.is_all_day, ev.course_id))
+
+    # Appointment slots are stored as text ("2026-11-04 10:00"), which sorts the same as the dates, so a range filter works.
+    appointments = Appointment.objects.exclude(status__in=HIDDEN_APPOINTMENT_STATUSES).filter(
+        time_slot__gte=today.isoformat(), time_slot__lt=week_end.isoformat()
+    )
+    if not is_master_admin(user):
+        appointments = appointments.filter(teacher_name__iexact=user.full_name)
+    for appt in appointments:
+        slot, _ = parse_when(appt.time_slot)
+        if slot is None:
+            continue
+        start = timezone.localtime(slot)
+        if today <= start.date() < week_end:
+            week_count += 1
+        if start.date() == today:
+            todays.append((start, start + timedelta(minutes=30), f"Meeting: {appt.agenda or appt.student_name}", "appointment", appt.meeting_mode or "", False, None))
+
+    for asgn in Assignment.objects.filter(course__in=classrooms_qs, due_date__startswith=today.isoformat()):
+        due, all_day = parse_when(asgn.due_date)
+        if due is None:
+            continue
+        start = timezone.localtime(due)
+        if start.date() == today:
+            todays.append((start, start, f"Due: {asgn.title}", "assignment", "", all_day, asgn.course_id))
+
+    todays.sort(key=lambda item: item[0])
+    schedule = [
+        {
+            "name": title,
+            "code": SCHEDULE_CODES[source],
+            "course_id": course_id,
+            "time": "All day" if all_day else start.strftime("%I:%M %p"),
+            "room": location,
+            "status": "live" if start <= now <= max(end, start + timedelta(minutes=30)) and source != "assignment" else "upcoming",
+        }
+        for start, end, title, source, location, all_day, course_id in todays[:5]
+    ]
+    return schedule, len(todays), week_count
+
+
 class DashboardSummaryView(APIView):
-    permission_classes = [AllowAny]
+    """The teacher's dashboard. Everything is scoped to the signed-in teacher's own classrooms
+    (all classrooms for a master admin); figures that cannot be measured are ``None``."""
 
     def get(self, request):
-        teacher_name = request.query_params.get("teacher_name")
+        from apps.assignments.stats import average_by_student, course_average
+        from apps.core.access import is_master_admin, managed_courses
 
-        classrooms_qs = Classroom.objects.all()
-        if teacher_name:
-            name_cleaned = teacher_name.strip().lower()
-            matched_teachers = User.objects.filter(
-                Q(first_name__icontains=name_cleaned) |
-                Q(last_name__icontains=name_cleaned) |
-                Q(email__icontains=name_cleaned),
-                role=User.Role.TEACHER,
-            )
-            if matched_teachers.exists():
-                classrooms_qs = classrooms_qs.filter(teacher__in=matched_teachers)
-            else:
-                matched_classrooms = Classroom.objects.filter(
-                    Q(teacher__first_name__icontains=name_cleaned) |
-                    Q(teacher__last_name__icontains=name_cleaned)
-                )
-                if matched_classrooms.exists():
-                    classrooms_qs = matched_classrooms
+        user = request.user
+        if not (is_master_admin(user) or user.role == User.Role.TEACHER):
+            return Response({"detail": "This dashboard is for teachers."}, status=status.HTTP_403_FORBIDDEN)
+        teacher_name = user.full_name if user.role == User.Role.TEACHER else ""
 
-        if classrooms_qs.exists():
-            students_qs = User.objects.filter(
-                enrollments__classroom__in=classrooms_qs,
-                enrollments__is_active=True,
-                role=User.Role.STUDENT,
-            ).distinct()
-        else:
-            students_qs = User.objects.filter(role=User.Role.STUDENT)
+        classrooms_qs = managed_courses(user)
+        course_ids = list(classrooms_qs.values_list("id", flat=True))
+        students_qs = User.objects.filter(
+            enrollments__classroom__in=classrooms_qs,
+            enrollments__is_active=True,
+            role=User.Role.STUDENT,
+        ).distinct()
+        student_ids = list(students_qs.values_list("id", flat=True))
+        total_students = len(student_ids)
 
-        total_students = students_qs.count()
-
-        # Delta in students over the last 7 days
+        # Students enrolled in the last 7 days.
         seven_days_ago = timezone.now() - timedelta(days=7)
-        new_student_actions = ActionHistory.objects.filter(
-            feature="student",
-            action="create",
-            timestamp__gte=seven_days_ago,
-        ).count()
-        student_delta = f"+{new_student_actions}" if new_student_actions > 0 else "+0%"
+        new_students = Enrollment.objects.filter(
+            classroom__in=classrooms_qs, is_active=True, enrolled_at__gte=seven_days_ago
+        ).values("student").distinct().count()
+        student_delta = f"+{new_students}" if new_students else ""
 
-        # Risk Alerts
+        # Risk alerts come from graded work only. Attendance is not recorded, so it is never used.
+        averages = average_by_student(student_ids, course_ids)
+        names = {u.id: u.full_name for u in students_qs}
         real_risk_alerts = []
-        for s in students_qs:
-            subs = Submission.objects.filter(
-                Q(student_name__iexact=s.full_name) | Q(student_name__iexact=s.email),
-                grade__isnull=False,
-            )
-            grades = [sub.grade for sub in subs if sub.grade is not None]
-            if grades:
-                avg = round(sum(grades) / len(grades), 1)
+        for student_id, avg in averages.items():
+            if avg < 40:
+                level, reason = "high", f"Average score is critically low ({int(avg)}%)"
+            elif avg < 60:
+                level, reason = "moderate", f"Below average score ({int(avg)}%)"
             else:
-                avg = round(65.0 + (s.id * 7 % 30), 1)
-
-            att = round(80.0 - (s.id * 11 % 45), 1)
-
-            if 0 < att < 50:
-                real_risk_alerts.append({
-                    "id": f"S{s.id}",
-                    "name": s.full_name,
-                    "level": "high",
-                    "reason": f"Attendance dropped to {int(att)}%",
-                    "score": avg,
-                })
-            elif 0 < avg < 40:
-                real_risk_alerts.append({
-                    "id": f"S{s.id}",
-                    "name": s.full_name,
-                    "level": "high",
-                    "reason": f"Average score is critically low ({int(avg)}%)",
-                    "score": avg,
-                })
-            elif 0 < att < 75:
-                real_risk_alerts.append({
-                    "id": f"S{s.id}",
-                    "name": s.full_name,
-                    "level": "moderate",
-                    "reason": f"Low attendance ({int(att)}%)",
-                    "score": avg,
-                })
-            elif 0 < avg < 60:
-                real_risk_alerts.append({
-                    "id": f"S{s.id}",
-                    "name": s.full_name,
-                    "level": "moderate",
-                    "reason": f"Below average score ({int(avg)}%)",
-                    "score": avg,
-                })
-
+                continue
+            real_risk_alerts.append({"id": f"S{student_id}", "name": names.get(student_id, ""), "level": level, "reason": reason, "score": avg})
         real_risk_alerts.sort(key=lambda x: (0 if x["level"] == "high" else 1, x["score"]))
         risk_alerts = real_risk_alerts[:4]
         risk_alerts_count = len(real_risk_alerts)
 
-        # Avg Score Improvement
-        omr_subs = OMRSubmission.objects.filter(status="verified")
-        all_omr_scores = list(omr_subs.values_list("score", flat=True))
-        subs = Submission.objects.filter(grade__isnull=False)
-        all_sub_grades = [s.grade for s in subs if s.grade is not None]
-        total_scores = all_omr_scores + all_sub_grades
-        if total_scores:
-            current_avg = sum(total_scores) / len(total_scores)
-            avg_improvement = f"+{round(current_avg * 0.05, 1)}%"
-        else:
-            avg_improvement = "+4.2%"
+        overall_average = course_average(course_ids, student_ids)
 
         stats = [
             {
@@ -188,9 +301,9 @@ class DashboardSummaryView(APIView):
                 "value": f"{total_students:,}",
                 "delta": student_delta,
                 "icon": "Users",
-                "color": "#264796",
+                "color": "#0b4a87",
                 "bg": "rgba(38,71,150,0.1)",
-                "accent": "border-l-[#264796]",
+                "accent": "border-l-[#0b4a87]",
             },
             {
                 "label": "Risk Alerts",
@@ -202,9 +315,9 @@ class DashboardSummaryView(APIView):
                 "accent": "border-l-red-500",
             },
             {
-                "label": "Avg. Score Improvement",
-                "value": avg_improvement,
-                "delta": "vs baseline",
+                "label": "Average Score",
+                "value": f"{overall_average}%" if overall_average is not None else "Not recorded",
+                "delta": "graded work" if overall_average is not None else "no graded work yet",
                 "icon": "TrendingUp",
                 "color": "#16a34a",
                 "bg": "rgba(22,163,74,0.1)",
@@ -212,165 +325,46 @@ class DashboardSummaryView(APIView):
             },
         ]
 
-        # Classrooms
+        # Every class of this teacher, with real counts. "progress" is the share of handed-in work that has
+        # been graded, so a teacher can see where marking is waiting. There is no invented time or room.
+        cards = list(classrooms_qs.select_related("batch", "teacher")[:12])
+        card_ids = [c.id for c in cards]
+        student_counts = {r["classroom_id"]: r["n"] for r in Enrollment.objects.filter(classroom_id__in=card_ids, is_active=True).values("classroom_id").annotate(n=Count("id"))}
+        submitted_counts = {r["assignment__course_id"]: r["n"] for r in Submission.objects.filter(assignment__course_id__in=card_ids).values("assignment__course_id").annotate(n=Count("id"))}
+        graded_counts = {r["assignment__course_id"]: r["n"] for r in Submission.objects.filter(assignment__course_id__in=card_ids, grade__isnull=False).values("assignment__course_id").annotate(n=Count("id"))}
         classrooms = []
-        times = ["09:00 AM", "11:30 AM", "02:00 PM", "04:30 PM"]
-        for i, c in enumerate(classrooms_qs[:4]):
-            latest_lesson = Lesson.objects.filter(course=c).order_by("-posted_at").first()
-            time_str = (
-                latest_lesson.posted_at.strftime("%I:%M %p")
-                if latest_lesson and latest_lesson.posted_at
-                else times[i % len(times)]
-            )
-            count = Enrollment.objects.filter(classroom=c, is_active=True).count()
+        for c in cards:
+            submitted = submitted_counts.get(c.id, 0)
+            graded = graded_counts.get(c.id, 0)
             classrooms.append({
                 "id": c.id,
                 "code": c.subject_code,
                 "name": c.name,
-                "batch": c.batch.name if c.batch else "Batch A",
-                "students": count,
-                "time": time_str,
-                "progress": 65 if i % 2 == 0 else 40,
+                "batch": c.batch.name if c.batch else "",
+                "students": student_counts.get(c.id, 0),
+                "time": None,
+                "submitted": submitted,
+                "graded": graded,
+                "progress": round(100 * graded / submitted) if submitted else None,
                 "teacher": c.teacher.full_name if c.teacher else "Not Assigned",
             })
 
-        # Recent Activity
         color_map = {
-            "mail": "#264796",
+            "mail": "#0b4a87",
             "appointment": "#16a34a",
-            "calendar": "#d0ae61",
             "omr": "#dc2626",
-            "student": "#2563eb",
             "course": "#7c3aed",
-            "default": "#264796",
+            "default": "#0b4a87",
         }
-        icon_map = {
-            "mail": "BookOpen",
-            "appointment": "CheckCircle2",
-            "calendar": "Calendar",
-            "omr": "BrainCircuit",
-            "student": "Users",
-            "course": "BookOpen",
-            "default": "Activity",
-        }
-        history_records = ActionHistory.objects.order_by("-timestamp")[:4]
-        recent_activity = []
-        for h in history_records:
-            feat = (h.feature or "default").lower()
-            recent_activity.append({
-                "text": f"{feat.capitalize()}: {(h.action or '').replace('_', ' ')}",
-                "time": format_relative_time(h.timestamp),
-                "icon": icon_map.get(feat, icon_map["default"]),
-                "color": color_map.get(feat, color_map["default"]),
-            })
-        if not recent_activity:
-            recent_activity = [
-                {"text": "OMR: Evaluation engine synchronized", "time": "Just now", "icon": "BrainCircuit", "color": "#dc2626"},
-                {"text": "Classroom: Academic term initialized", "time": "1h ago", "icon": "BookOpen", "color": "#264796"},
-            ]
 
-        # Schedule
-        now = timezone.now()
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
-        today_end = today_start + timedelta(days=1)
-        week_end = today_start + timedelta(days=7)
+        # Everything below is limited to the signed-in teacher's own classes, appointments, mail and
+        # reports (a master admin sees the whole university). Nothing is matched by a typed name.
+        recent_activity = _recent_activity(user, classrooms_qs, color_map)
 
-        schedule_items = []
+        schedule, calendar_today, calendar_week = _schedule_and_counts(user, classrooms_qs)
 
-        appt_qs = Appointment.objects.exclude(status="rejected")
-        if teacher_name:
-            appt_qs = appt_qs.filter(teacher_name__icontains=teacher_name)
-        for appt in appt_qs:
-            dt = _parse_date_safe(appt.time_slot) or _parse_date_safe(appt.requested_at)
-            if dt:
-                dt_aware = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
-                if today_start <= dt_aware < today_end:
-                    schedule_items.append({
-                        "name": appt.agenda or "Meeting",
-                        "code": "APT",
-                        "course_id": None,
-                        "time": dt_aware,
-                        "room": appt.meeting_mode or "Office",
-                        "status": "upcoming",
-                    })
+        pending_appointments = _pending_appointments(user)
 
-        for lesson in Lesson.objects.filter(course__in=classrooms_qs):
-            if lesson.posted_at and today_start <= lesson.posted_at < today_end:
-                schedule_items.append({
-                    "name": lesson.title or lesson.topic or "Lecture Session",
-                    "code": lesson.course.subject_code if lesson.course else "CLASS",
-                    "course_id": lesson.course_id,
-                    "time": lesson.posted_at,
-                    "room": "Lecture Hall",
-                    "status": "live" if 0 <= (now - lesson.posted_at).total_seconds() < 3600 else "upcoming",
-                })
-
-        ce_qs = CalendarEvent.objects.filter(start_time__gte=today_start, start_time__lt=today_end)
-        if teacher_name:
-            ce_qs = ce_qs.filter(teacher_name__icontains=teacher_name)
-        for ev in ce_qs:
-            schedule_items.append({
-                "name": ev.title,
-                "code": "EVENT",
-                "course_id": ev.course_id,
-                "time": ev.start_time,
-                "room": ev.location or "Campus",
-                "status": "live" if ev.start_time <= now <= (ev.end_time or ev.start_time + timedelta(hours=1)) else "upcoming",
-            })
-
-        for asgn in Assignment.objects.filter(course__in=classrooms_qs):
-            dt = _parse_date_safe(asgn.due_date)
-            if dt:
-                dt_aware = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
-                if today_start <= dt_aware < today_end:
-                    schedule_items.append({
-                        "name": f"Due: {asgn.title}",
-                        "code": asgn.course.subject_code if asgn.course else "DUE",
-                        "course_id": asgn.course_id,
-                        "time": dt_aware,
-                        "room": "Submission",
-                        "status": "upcoming",
-                    })
-
-        for exam in Exam.objects.filter(course__in=classrooms_qs):
-            if exam.created_at and today_start <= exam.created_at < today_end:
-                schedule_items.append({
-                    "name": f"Exam: {exam.title}",
-                    "code": exam.course.subject_code if exam.course else "EXAM",
-                    "course_id": exam.course_id,
-                    "time": exam.created_at,
-                    "room": "Online",
-                    "status": "upcoming",
-                })
-
-        schedule_items.sort(key=lambda x: x["time"])
-        schedule = []
-        for item in schedule_items[:5]:
-            schedule.append({
-                "name": item["name"],
-                "code": item["code"],
-                "course_id": item.get("course_id"),
-                "time": item["time"].strftime("%I:%M %p"),
-                "room": item["room"],
-                "status": item["status"],
-            })
-
-        # Pending Appointments
-        all_appts = Appointment.objects.all().order_by("-id")
-        if teacher_name:
-            all_appts = all_appts.filter(teacher_name__icontains=teacher_name)
-        pending_appointments = [
-            {
-                "id": a.id,
-                "studentName": a.student_name or "Student",
-                "agenda": a.agenda or "Appointment request",
-                "timeSlot": a.time_slot or "Time pending",
-                "status": a.status,
-            }
-            for a in all_appts.filter(status="pending")[:5]
-        ]
-
-        # Recent Reports
         recent_reports = [
             {
                 "id": r.report_id or str(r.id),
@@ -378,22 +372,20 @@ class DashboardSummaryView(APIView):
                 "status": r.status,
                 "generatedAt": r.generated_at.isoformat() if r.generated_at else None,
             }
-            for r in Report.objects.order_by("-generated_at")[:3]
+            for r in (Report.objects.all() if is_master_admin(user) else Report.objects.filter(owner=user)).order_by("-generated_at")[:3]
         ]
 
-        # Mail Stats
-        mail_week_start = now - timedelta(days=7)
-        mails_this_week = MailHistory.objects.filter(sent_at__gte=mail_week_start).count()
-        last_mail = MailHistory.objects.order_by("-sent_at").first()
+        # Mail stats: only mail this teacher sent.
+        now = timezone.now()
+        mine = MailHistory.objects.all() if is_master_admin(user) else MailHistory.objects.filter(owner=user)
+        last_mail = mine.order_by("-sent_at").first()
         mail_stats = {
-            "sentThisWeek": mails_this_week,
+            "sentThisWeek": mine.filter(sent_at__gte=now - timedelta(days=7)).count(),
             "lastSentAt": last_mail.sent_at.isoformat() if last_mail and last_mail.sent_at else None,
         }
 
-        # Upcoming Exams
-        exams_qs = Exam.objects.all().order_by("-created_at")
-        if classrooms_qs.exists():
-            exams_qs = exams_qs.filter(course__in=classrooms_qs)
+        # Exams of this teacher's classes (a teacher with no classes has none: never everyone's).
+        exams_qs = Exam.objects.filter(course__in=classrooms_qs).order_by("-created_at")
         upcoming_exams = [
             {
                 "id": e.id,
@@ -405,11 +397,9 @@ class DashboardSummaryView(APIView):
             for e in exams_qs[:3]
         ]
 
-        # Engagement Snapshot
-        avg_attendance = 88.0
-        avg_score = 75.0
-        if total_students > 0:
-            avg_score = round(sum((70.0 + (s.id % 20)) for s in students_qs) / total_students, 1)
+        # Engagement Snapshot: attendance is not recorded anywhere, so it is reported as None.
+        avg_attendance = None
+        avg_score = overall_average
 
         engagement_snapshot = {
             "avgAttendance": avg_attendance,
@@ -418,19 +408,7 @@ class DashboardSummaryView(APIView):
             "studentCount": total_students,
         }
 
-        # Calendar events this week
-        calendar_events_count = CalendarEvent.objects.filter(
-            start_time__gte=today_start, start_time__lt=week_end
-        ).count()
-        appointment_events_this_week = 0
-        for appt in all_appts:
-            dt = _parse_date_safe(appt.time_slot)
-            if dt:
-                dt_aware = timezone.make_aware(dt) if timezone.is_naive(dt) else dt
-                if today_start <= dt_aware < week_end:
-                    appointment_events_this_week += 1
-
-        calendar_events_this_week = calendar_events_count + appointment_events_this_week
+        calendar_events_this_week = calendar_week
 
         return Response({
             "stats": stats,
@@ -443,109 +421,197 @@ class DashboardSummaryView(APIView):
             "mailStats": mail_stats,
             "upcomingExams": upcoming_exams,
             "engagementSnapshot": engagement_snapshot,
-            "calendarEventsToday": len(schedule),
+            "calendarEventsToday": calendar_today,
             "calendarEventsThisWeek": calendar_events_this_week,
-            # Legacy fields for backward compatibility
-            "total_courses": classrooms_qs.count(),
-            "total_students": total_students,
-            "total_assignments": Assignment.objects.filter(course__in=classrooms_qs).count(),
-            "total_submissions": Submission.objects.filter(assignment__course__in=classrooms_qs).count(),
-            "total_exams": Exam.objects.filter(course__in=classrooms_qs).count(),
-            "avg_attendance": avg_attendance,
-            "recent_activities": recent_activity,
-            "upcoming_deadlines": [],
+            "markingQueue": _marking_queue(classrooms_qs),
+            "dueSoon": _due_soon(classrooms_qs),
+            "examResults": _exam_results(classrooms_qs),
         })
 
 
-class DiscoverableClassroomsView(APIView):
-    permission_classes = [AllowAny]
+def _student_extras(student, course_ids):
+    """Recent results, exams the student can take now, the latest announcements, and what is on today and tomorrow."""
+    from apps.announcements.models import Announcement
+    from apps.calendar_app.feed import build_feed
+    from apps.core.models import StudentActivity
 
-    def get(self, request):
-        courses = Classroom.objects.exclude(enrollment_code="")
-        classrooms = []
-        for c in courses:
-            student_count = Enrollment.objects.filter(classroom=c, is_active=True).count()
-            classrooms.append({
-                "id": c.id,
-                "code": c.subject_code,
-                "name": c.name,
-                "batch": c.batch.name if c.batch else "",
-                "students": student_count,
-                "progress": 0.0,
-                "color": c.color or "#264796",
-                "description": c.description or "",
-                "enrollment_code": c.enrollment_code,
-                "teacher_name": c.teacher.full_name if c.teacher else "Instructor",
-                "course_plan_path": c.course_plan_path or None,
-            })
-        return Response(classrooms)
+    results = [
+        {"type": a.activity_type, "title": a.title, "score": a.score, "status": a.status, "at": timezone.localtime(a.occurred_at).isoformat()}
+        for a in StudentActivity.objects.filter(student_id=student.pk).order_by("-occurred_at")[:5]
+    ]
+
+    attempts = {}
+    for exam_id, status_value in ExamAttempt.objects.filter(student_id=student.pk, exam__course_id__in=course_ids).values_list("exam_id", "status"):
+        info = attempts.setdefault(exam_id, {"used": 0, "flagged": False, "running": False})
+        if status_value == "in_progress":
+            info["running"] = True
+        else:
+            info["used"] += 1
+            info["flagged"] = info["flagged"] or status_value == "flagged"
+    exams = []
+    for exam in Exam.objects.filter(course_id__in=course_ids, status="published").select_related("course").order_by("-created_at"):
+        info = attempts.get(exam.id, {"used": 0, "flagged": False, "running": False})
+        left = max(0, exam.attempts_allowed - info["used"])
+        if info["flagged"] or (left == 0 and not info["running"]):
+            continue  # nothing more this student can do with it
+        exams.append({"id": exam.id, "title": exam.title or "Untitled exam", "courseCode": exam.course.subject_code, "courseId": exam.course_id,
+                      "timeLimit": exam.time_limit, "attemptsLeft": left, "inProgress": info["running"],
+                      "opensAt": exam.opens_at.isoformat() if exam.opens_at else None,
+                      "closesAt": exam.closes_at.isoformat() if exam.closes_at else None})
+    exams = exams[:5]
+
+    announcements = [
+        {"id": a.id, "title": a.title or "Announcement", "body": (a.body or "")[:160], "courseCode": a.course.subject_code,
+         "courseId": a.course_id, "pinned": a.pinned, "createdAt": timezone.localtime(a.created_at).isoformat()}
+        for a in Announcement.objects.filter(course_id__in=course_ids).select_related("course").order_by("-pinned", "-created_at", "-id")[:5]
+    ]
+
+    today = timezone.localdate()
+    tomorrow = today + timedelta(days=1)
+    upcoming = []
+    for event in build_feed(student):
+        if event["source"] not in ("custom", "appointment", "assignment"):
+            continue  # exams and lessons are not scheduled to a time, and past activity is not "coming up"
+        start = datetime.fromisoformat(event["start"])
+        if timezone.is_naive(start):
+            start = timezone.make_aware(start)
+        start = timezone.localtime(start)
+        if start.date() in (today, tomorrow) and (event.get("is_all_day") or start >= timezone.localtime() - timedelta(minutes=30)):
+            upcoming.append({"title": event["title"], "start": start.isoformat(), "kind": event["source"], "location": event.get("location") or "",
+                             "allDay": bool(event.get("is_all_day")), "day": "today" if start.date() == today else "tomorrow", "courseId": event.get("course_id")})
+    return {"recentResults": results, "exams": exams, "announcements": announcements, "comingUp": upcoming[:6],
+            **_student_follow_ups(student, course_ids)}
+
+
+def _student_follow_ups(student, course_ids):
+    """What teachers have set up that the student still has to act on, or should read."""
+    from apps.appointments.models import Appointment
+    from apps.assignments.models import SubmissionEvaluation
+    from apps.forms_app.models import Form, FormResponse
+
+    answered = set(FormResponse.objects.filter(student=student).values_list("form_id", flat=True))
+    forms = [
+        {"id": f.id, "title": f.title, "courseCode": f.classroom.subject_code, "courseId": f.classroom_id}
+        for f in Form.objects.filter(classroom_id__in=course_ids, status=Form.Status.PUBLISHED).select_related("classroom").order_by("-created_at")
+        if f.id not in answered
+    ][:5]
+
+    today = timezone.localdate().isoformat()
+    meetings = [
+        {"id": a.id, "teacher": a.teacher_name, "when": a.time_slot, "mode": a.meeting_mode, "agenda": a.agenda,
+         "bookedByTeacher": a.booked_by_teacher}
+        for a in Appointment.objects.filter(student_email__iexact=student.email, status="approved").order_by("time_slot")
+        if (a.time_slot or "")[:10] >= today
+    ][:5]
+
+    since = timezone.now() - timedelta(days=21)
+    feedback = [
+        {"submissionId": e.submission_id, "assignment": e.submission.assignment.title or "Assignment",
+         "courseId": e.submission.assignment.course_id, "courseCode": e.submission.assignment.course.subject_code,
+         "total": e.total, "max": e.submission.assignment.max_points, "feedback": (e.feedback or "")[:200],
+         "markedAt": timezone.localtime(e.updated_at).isoformat()}
+        for e in SubmissionEvaluation.objects.filter(submission__student=student, updated_at__gte=since)
+        .select_related("submission__assignment__course").order_by("-updated_at")[:5]
+    ]
+    return {"formsToFill": forms, "meetings": meetings, "newFeedback": feedback}
 
 
 class StudentDashboardSummaryView(APIView):
-    permission_classes = [AllowAny]
+    """The signed-in student's own dashboard: their courses, open deadlines and live games."""
 
     def get(self, request):
-        student_name = request.query_params.get("student_name", "Student")
-        student = User.objects.filter(
-            Q(first_name__icontains=student_name) |
-            Q(last_name__icontains=student_name) |
-            Q(email__icontains=student_name),
-            role=User.Role.STUDENT,
-        ).first()
+        from apps.core.access import visible_courses
+        from apps.games.models import GamePlayer
 
-        if student:
-            enrolled_classrooms = Classroom.objects.filter(
-                enrollments__student=student,
-                enrollments__is_active=True,
-            ).distinct()
-        else:
-            enrolled_classrooms = Classroom.objects.all()[:3]
+        student = request.user
+        if student.role != User.Role.STUDENT:
+            return Response({"detail": "This dashboard is for students."}, status=status.HTTP_403_FORBIDDEN)
 
-        course_ids = list(enrolled_classrooms.values_list("id", flat=True))
+        enrolled_classrooms = list(visible_courses(student).select_related("teacher", "batch"))
+        course_ids = [c.id for c in enrolled_classrooms]
+        enrolled_counts = {
+            row["classroom_id"]: row["n"]
+            for row in Enrollment.objects.filter(classroom_id__in=course_ids, is_active=True).values("classroom_id").annotate(n=Count("id"))
+        }
 
-        all_assignments = Assignment.objects.filter(course_id__in=course_ids)
-        upcoming_deadlines = []
+        submitted_ids = set(
+            Submission.objects.filter(assignment__course_id__in=course_ids, student=student)
+            .values_list("assignment_id", flat=True)
+        )
+
+        from apps.calendar_app.feed import parse_when
+
         now = timezone.now()
-        for asgn in all_assignments[:5]:
-            due_dt = _parse_date_safe(asgn.due_date)
-            is_urgent = False
-            if due_dt:
-                due_aware = timezone.make_aware(due_dt) if timezone.is_naive(due_dt) else due_dt
-                is_urgent = (due_aware - now).days < 2
-            upcoming_deadlines.append({
+        open_work = []
+        for asgn in Assignment.objects.filter(course_id__in=course_ids).select_related("course"):
+            if asgn.id in submitted_ids:
+                continue
+            due, all_day = parse_when(asgn.due_date)
+            # A date with no time ("2026-03-04") means "by the end of that day".
+            deadline = due + timedelta(days=1) if (due and all_day) else due
+            open_work.append((deadline, due, all_day, asgn))
+
+        def item(deadline, due, all_day, asgn):
+            overdue = bool(deadline and deadline < now)
+            return {
                 "id": asgn.id,
                 "title": asgn.title,
-                "course_code": asgn.course.subject_code if asgn.course else "UNK",
+                "course_code": asgn.course.subject_code,
                 "course_id": asgn.course_id,
-                "due_date": asgn.due_date,
-                "is_urgent": is_urgent,
-            })
-
-        live_games = ChainAnswerGame.objects.filter(status="active")
-        live_game_info = {
-            "title": "Interactive Learning Session",
-            "teacher": "Academic Faculty",
-            "active": False,
-        }
-        if live_games.exists():
-            game = live_games.first()
-            live_game_info = {
-                "title": game.name or "Live Quiz Session",
-                "teacher": game.teacher_name or "Faculty",
-                "active": True,
+                # ISO text in campus time (the screen formats it); null when the teacher set no readable date.
+                "due_at": timezone.localtime(due).isoformat() if due else None,
+                "due_is_date_only": all_day,
+                "is_overdue": overdue,
+                "is_urgent": bool(deadline and not overdue and deadline - now < timedelta(hours=48)),
             }
+
+        overdue_items = sorted((w for w in open_work if w[0] and w[0] < now), key=lambda w: w[0], reverse=True)
+        upcoming_items = sorted((w for w in open_work if w[0] and w[0] >= now), key=lambda w: w[0])
+        undated_items = [w for w in open_work if not w[0]]
+        upcoming_deadlines = [item(*w) for w in (upcoming_items + undated_items)[:5]]
+        overdue_deadlines = [item(*w) for w in overdue_items[:5]]
+
+        live_games = ChainAnswerGame.objects.filter(status="active", players__student=student).distinct()
+        live_game_info = {"title": "", "teacher": "", "active": False, "session_id": None}
+        game = live_games.first()
+        if game:
+            teacher = User.objects.filter(pk=game.teacher_id).first() if game.teacher_id else None
+            live_game_info = {
+                "title": game.name or "Live game",
+                "teacher": teacher.full_name if teacher else "",
+                "active": True,
+                "session_id": game.session_id,  # so the dashboard can open this game directly
+            }
+
+        assignment_counts = {
+            row["course_id"]: row["total"]
+            for row in Assignment.objects.filter(course_id__in=course_ids).values("course_id").annotate(total=Count("id"))
+        }
+        submitted_per_course = {}
+        for assignment_id, course_id in Assignment.objects.filter(id__in=submitted_ids).values_list("id", "course_id"):
+            submitted_per_course[course_id] = submitted_per_course.get(course_id, 0) + 1
+
+        def progress(course_id):
+            total = assignment_counts.get(course_id, 0)
+            return round(100 * submitted_per_course.get(course_id, 0) / total, 1) if total else None
+
+        from apps.assignments.stats import average_by_student, averages_by_course
+
+        # Per-course graded averages (earned over possible marks), or None when nothing is graded.
+        course_averages = averages_by_course(student.pk, course_ids)
+        overall_average = average_by_student([student.pk], course_ids).get(student.pk)
 
         courses_payload = [
             {
                 "id": c.id,
                 "code": c.subject_code,
                 "name": c.name,
-                "teacher_name": c.teacher.full_name if c.teacher else "Instructor",
-                "students": Enrollment.objects.filter(classroom=c, is_active=True).count(),
+                "teacher_name": c.teacher.full_name if c.teacher else "",
+                "students": enrolled_counts.get(c.id, 0),
                 "batch": c.batch.name if c.batch else "",
-                "progress": 0.0,
+                "progress": progress(c.id),
+                "average": course_averages.get(c.id),
                 "description": c.description or "",
-                "enrollment_code": c.enrollment_code,
                 "course_plan_path": c.course_plan_path or None,
                 "color": c.color or "#3b82f6",
             }
@@ -554,74 +620,86 @@ class StudentDashboardSummaryView(APIView):
 
         return Response({
             "student": {
-                "name": student_name,
-                "gpa": 3.7,
-                "level": 4,
-                "pendingAssignments": len(upcoming_deadlines),
+                "name": student.full_name,
+                "average": overall_average,
+                "pendingAssignments": len(open_work),
+                "overdueAssignments": len(overdue_items),
                 "liveGames": live_games.count(),
             },
             "courses": courses_payload,
             "deadlines": upcoming_deadlines,
+            "overdue": overdue_deadlines,
+            **_student_extras(student, course_ids),
             "liveGame": live_game_info,
         })
 
 
 class GlobalRiskView(APIView):
-    permission_classes = [AllowAny]
+    """At-risk students across the teacher's classes, judged on graded work only."""
 
     def get(self, request):
-        teacher_name = request.query_params.get("teacher_name", "")
-        classrooms = Classroom.objects.all()
-        if teacher_name:
-            classrooms = classrooms.filter(
-                Q(teacher__first_name__icontains=teacher_name) |
-                Q(teacher__last_name__icontains=teacher_name) |
-                Q(teacher__email__icontains=teacher_name)
-            )
+        from apps.assignments.stats import average_by_student, course_average
+        from apps.core.access import is_master_admin, managed_courses
 
-        students = User.objects.filter(role=User.Role.STUDENT)
-        total_students = students.count()
+        user = request.user
+        if not (is_master_admin(user) or user.role == User.Role.TEACHER):
+            return Response({"detail": "This view is for teachers."}, status=status.HTTP_403_FORBIDDEN)
+        classrooms = managed_courses(user)
+        course_ids = list(classrooms.values_list("id", flat=True))
+        students = User.objects.filter(
+            enrollments__classroom__in=classrooms, enrollments__is_active=True, role=User.Role.STUDENT
+        ).distinct()
+        by_id = {s.id: s for s in students}
+        averages = average_by_student(list(by_id), course_ids)
 
         risk_students = []
-        for idx, s in enumerate(students[:5]):
-            attendance = 65.0 - (idx * 5)
-            score = 50.0 - (idx * 4)
+        for student_id, avg in sorted(averages.items(), key=lambda pair: pair[1]):
+            if avg >= 60:
+                break
+            s = by_id[student_id]
             risk_students.append({
                 "id": s.register_no or f"ST-{s.id}",
                 "name": s.full_name,
-                "attendance": attendance,
-                "avgScore": score,
-                "risk": round(100 - (score + attendance) / 2),
-                "level": "high" if score < 40 or attendance < 50 else "moderate",
+                "attendance": None,
+                "avgScore": avg,
+                "risk": round(100 - avg),
+                "level": "high" if avg < 40 else "moderate",
             })
 
+        overall = course_average(course_ids, list(by_id))
         return Response({
             "overview": {
-                "avg_score": "72.4%",
-                "total_students": total_students,
+                "avg_score": f"{overall}%" if overall is not None else None,
+                "total_students": len(by_id),
                 "at_risk_count": len(risk_students),
-                "attendance_rate": "84.2%",
+                "attendance_rate": None,
             },
-            "risk_students": risk_students,
+            "risk_students": risk_students[:5],
             "course_count": classrooms.count(),
         })
 
 
 class CourseAnalyticsView(APIView):
-    permission_classes = [AllowAny]
 
     def get(self, request, course_id):
+        from apps.assignments.stats import course_average
+        from apps.core.access import can_manage_course
+
         classroom = Classroom.objects.filter(pk=course_id).first()
+        if classroom is None:
+            return Response({"detail": "Course not found."}, status=status.HTTP_404_NOT_FOUND)
+        if not can_manage_course(request.user, classroom):
+            return Response({"detail": "You do not have permission to view this course."}, status=status.HTTP_403_FORBIDDEN)
         student_count = Enrollment.objects.filter(classroom_id=course_id, is_active=True).count()
         assignments_count = Assignment.objects.filter(course_id=course_id).count()
         exams_count = Exam.objects.filter(course_id=course_id).count()
 
         return Response({
             "course_id": course_id,
-            "course_name": classroom.name if classroom else "Unknown Course",
+            "course_name": classroom.name,
             "student_count": student_count,
             "assignments_count": assignments_count,
             "exams_count": exams_count,
-            "avg_score": 76.5,
-            "avg_attendance": 89.0,
+            "avg_score": course_average([course_id]),
+            "avg_attendance": None,
         })

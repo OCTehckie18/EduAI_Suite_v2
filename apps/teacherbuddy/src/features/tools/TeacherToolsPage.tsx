@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import {
-  Sparkles,
   BrainCircuit,
   Lightbulb,
   BookOpen,
@@ -11,6 +10,7 @@ import { useNavigate } from "react-router-dom";
 import { GlassCard } from "../../shared/components/GlassCard";
 import { AutoLessonPlannerComponent } from "./AutoLessonPlannerComponent";
 
+import { API_BASE_URL } from "../../shared/utils/apiConfig";
 const tools = [
   // {
   //   id: "generator",
@@ -33,8 +33,8 @@ const tools = [
   //   title: "Intervention Planner",
   //   desc: "Get AI-suggested actions and extra tasks for at-risk students.",
   //   icon: Sparkles,
-  //   color: "text-purple-500",
-  //   bg: "bg-purple-100/50",
+  //   color: "text-blue-500",
+  //   bg: "bg-blue-100/50",
   // },
 ];
 
@@ -46,7 +46,7 @@ export const TeacherToolsPage: React.FC = () => {
   useEffect(() => {
     const fetchCourses = async () => {
       try {
-        const apiBaseUrl = (import.meta.env.VITE_API_URL || "/api").replace(/\/$/, "");
+        const apiBaseUrl = API_BASE_URL;
         const response = await fetch(`${apiBaseUrl}/courses/`);
         if (!response.ok) return;
         const courses = await response.json();
@@ -62,7 +62,7 @@ export const TeacherToolsPage: React.FC = () => {
   }, []);
 
   return (
-    <div className="space-y-6 animate-fade-in-up">
+    <div className="space-y-6">
       <div>
         <h1
           className="text-2xl font-bold font-display"
@@ -144,11 +144,6 @@ export const TeacherToolsPage: React.FC = () => {
             className="p-12 text-center rounded-lg border-2 border-dashed"
             style={{ borderColor: "var(--color-border)" }}
           >
-            <Sparkles
-              size={32}
-              className="mx-auto mb-3 text-purple-400"
-              style={{ color: "var(--color-text-secondary)" }}
-            />
             <p style={{ color: "var(--color-text-secondary)" }}>
               Intervention planner coming soon...
             </p>

@@ -1,3 +1,4 @@
+import { AcademicPeriod, useUniversity, weekStartIndex } from "../../shared/university";
 import React, { useState, useEffect, useMemo, useCallback } from "react";
 import {
   Calendar as CalendarIcon,
@@ -15,15 +16,13 @@ import {
   Trash2,
   Edit2,
   BellRing,
-  RefreshCw,
-  Cloud
 } from "lucide-react";
 import { GlassCard } from "../../shared/components/GlassCard";
+import { GoogleCalendarSync } from "./GoogleCalendarSync";
 
 import { API_ENDPOINTS } from "../../shared/utils/apiConfig";
 
 const API_URL = API_ENDPOINTS.BASE;
-const GOOGLE_CALENDAR_UI_ENABLED = false;
 
 type CalendarEvent = {
   id: string;
@@ -89,8 +88,12 @@ export const normalizeCalendarEvent = (event: CalendarApiEvent): CalendarEvent =
   };
 };
 
+// Any event type without its own filter chip (e.g. "meeting") shows under "custom".
+const FILTER_TYPES = ["custom", "deadline", "exam", "appointment", "class"];
+
 const getDaysInMonth = (year: number, month: number) => new Date(year, month + 1, 0).getDate();
-const getFirstDayOfMonth = (year: number, month: number) => new Date(year, month, 1).getDay();
+// Days before the 1st in the first row, for a week that starts on ``weekStart`` (0 = Sunday).
+const getFirstDayOfMonth = (year: number, month: number, weekStart = 0) => (new Date(year, month, 1).getDay() - weekStart + 7) % 7;
 
 const toLocalISODate = (date: Date) => {
   const y = date.getFullYear();
@@ -108,8 +111,11 @@ const eventTypeIcons: Record<string, React.ReactNode> = {
   meeting: <Video size={14} />,
 };
 
+/** An event colour as text: mixed with the page's text colour so it stays readable on light and on dark pages. */
+const readable = (color: string) => `color-mix(in srgb, ${color} 62%, var(--color-text-primary))`;
+
 const eventTypeColors: Record<string, string> = {
-  custom: "#264796",
+  custom: "#0b4a87",
   deadline: "#d97706",
   exam: "#dc2626",
   appointment: "#16a34a",
@@ -121,15 +127,14 @@ export const CalendarPage: React.FC = () => {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [notifications, setNotifications] = useState<CalendarNotification[]>([]);
   const [loading, setLoading] = useState(true);
-  const [googleConnected, setGoogleConnected] = useState(false);
-  const [googleSyncing, setGoogleSyncing] = useState(false);
-  const [googleMessage, setGoogleMessage] = useState("");
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(null);
   const [search, setSearch] = useState("");
   const [activeFilters, setActiveFilters] = useState<Set<string>>(new Set(["custom", "deadline", "exam", "appointment", "class"]));
-  
+
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [eventError, setEventError] = useState("");
+  const [pageError, setPageError] = useState("");
   const [editEventId, setEditEventId] = useState<number | null>(null);
   const [newEvent, setNewEvent] = useState({
     title: "",
@@ -141,8 +146,8 @@ export const CalendarPage: React.FC = () => {
     location: "",
   });
 
-  const fetchEventsAndNotifications = useCallback(async () => {
-    setLoading(true);
+  const fetchEventsAndNotifications = useCallback(async (silent = false) => {
+    if (!silent) setLoading(true);
     try {
       const token = localStorage.getItem("token");
       const headers = token ? { Authorization: `Bearer ${token}` } : undefined;
@@ -151,12 +156,12 @@ export const CalendarPage: React.FC = () => {
         fetch(`${API_ENDPOINTS.CALENDAR}/events`, { headers }),
         fetch(`${API_ENDPOINTS.CALENDAR}/notifications`, { headers })
       ]);
-      
+
       if (eventsRes.ok) {
         const data = await eventsRes.json();
         setEvents(Array.isArray(data) ? data.map(normalizeCalendarEvent) : []);
       }
-      
+
       if (notificationsRes.ok) {
         const notifData = await notificationsRes.json();
         setNotifications(notifData.notifications || []);
@@ -170,74 +175,36 @@ export const CalendarPage: React.FC = () => {
 
   useEffect(() => {
     fetchEventsAndNotifications();
+
+    // Keep the calendar in step with activity elsewhere on the platform (new
+    // assignments, exams, appointments, quizzes) without a manual reload.
+    const refresh = () => {
+      if (document.visibilityState === "visible") fetchEventsAndNotifications(true);
+    };
+    const interval = window.setInterval(() => { if (!document.hidden) refresh(); }, 60000);
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
   }, [fetchEventsAndNotifications]);
 
-  const fetchGoogleStatus = useCallback(async () => {
-    try {
-      const token = localStorage.getItem("token");
-      const response = await fetch(`${API_ENDPOINTS.CALENDAR}/google-status`, {
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      if (response.ok) setGoogleConnected((await response.json()).connected === true);
-    } catch (err) {
-      console.error("Failed to fetch Google Calendar status:", err);
-    }
-  }, []);
-
-  useEffect(() => {
-    fetchGoogleStatus();
-    if (new URLSearchParams(window.location.search).get("google_calendar") === "connected") {
-      setGoogleMessage("Google Calendar connected. You can sync your events now.");
-      window.history.replaceState({}, document.title, window.location.pathname);
-    }
-  }, [fetchGoogleStatus]);
-
-  const syncGoogleCalendar = async () => {
-    setGoogleMessage("");
-    if (!googleConnected) {
-      try {
-        const token = localStorage.getItem("token");
-        const response = await fetch(`${API_ENDPOINTS.AUTH}/google-calendar/connect`, {
-          headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-        });
-        const data = await response.json();
-        if (!response.ok) throw new Error(data.detail || "Google Calendar is unavailable");
-        window.location.assign(data.authorization_url);
-      } catch (err) {
-        setGoogleMessage(err instanceof Error ? err.message : "Unable to connect Google Calendar");
-      }
-      return;
-    }
-
-    setGoogleSyncing(true);
-    try {
-      const token = localStorage.getItem("token");
-      const response = await fetch(`${API_ENDPOINTS.CALENDAR}/sync-google`, {
-        method: "POST",
-        headers: token ? { Authorization: `Bearer ${token}` } : undefined,
-      });
-      const data = await response.json();
-      if (!response.ok) throw new Error(data.detail || "Google Calendar sync failed");
-      setGoogleMessage(`Synced ${data.imported || 0} from Google and ${data.exported || 0} to Google.`);
-      await fetchEventsAndNotifications();
-    } catch (err) {
-      setGoogleMessage(err instanceof Error ? err.message : "Google Calendar sync failed");
-    } finally {
-      setGoogleSyncing(false);
-    }
-  };
 
   const year = currentDate.getFullYear();
   const month = currentDate.getMonth();
   const daysInMonth = getDaysInMonth(year, month);
-  const firstDayOfMonth = getFirstDayOfMonth(year, month);
+  const calendarUniversity = useUniversity();
+  const weekStart = weekStartIndex(calendarUniversity);
+  const firstDayOfMonth = getFirstDayOfMonth(year, month, weekStart);
 
   const prevMonth = () => setCurrentDate(new Date(year, month - 1, 1));
   const nextMonth = () => setCurrentDate(new Date(year, month + 1, 1));
   const today = () => setCurrentDate(new Date());
 
   const monthNames = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+  const dayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"].map((_, i, all) => all[(i + weekStart) % 7]);
 
   const toggleFilter = (type: string) => {
     const newFilters = new Set(activeFilters);
@@ -250,16 +217,16 @@ export const CalendarPage: React.FC = () => {
   };
 
   const filteredEvents = useMemo(() => {
-    let filtered = events.filter(e => activeFilters.has(e.type === "custom" ? "custom" : e.type));
-    
+    let filtered = events.filter(e => activeFilters.has(FILTER_TYPES.includes(e.type) ? e.type : "custom"));
+
     if (search) {
       const q = search.toLowerCase();
-      filtered = filtered.filter(e => 
-        e.title.toLowerCase().includes(q) || 
+      filtered = filtered.filter(e =>
+        e.title.toLowerCase().includes(q) ||
         e.description.toLowerCase().includes(q)
       );
     }
-    
+
     return filtered;
   }, [events, activeFilters, search]);
 
@@ -285,15 +252,16 @@ export const CalendarPage: React.FC = () => {
       type: "custom",
       location: ""
     });
+    setEventError("");
     setIsModalOpen(true);
   };
 
   const openEditModal = (event: CalendarEvent) => {
     if (!event.editable) return;
-    
+
     const startDate = new Date(event.start);
     const endDate = new Date(event.end);
-    
+
     setEditEventId(event.raw_id);
     setNewEvent({
       title: event.title,
@@ -304,12 +272,13 @@ export const CalendarPage: React.FC = () => {
       type: event.type,
       location: event.location || ""
     });
+    setEventError("");
     setIsModalOpen(true);
   };
 
   const handleDeleteEvent = async (id: number) => {
     if (!confirm("Are you sure you want to delete this event?")) return;
-    
+
     try {
       const res = await fetch(`${API_ENDPOINTS.CALENDAR}/events/${id}`, {
         method: "DELETE",
@@ -317,12 +286,15 @@ export const CalendarPage: React.FC = () => {
           ? { Authorization: `Bearer ${localStorage.getItem("token")}` }
           : undefined,
       });
-      
-      if (res.ok) {
-        fetchEventsAndNotifications();
+
+      setPageError("");
+      if (res.ok) fetchEventsAndNotifications();
+      else {
+        const body = await res.json().catch(() => null);
+        setPageError(body?.detail || body?.error?.message || "The event could not be deleted.");
       }
-    } catch (err) {
-      console.error("Failed to delete event:", err);
+    } catch {
+      setPageError("Could not reach the server. Check your connection and try again.");
     }
   };
 
@@ -331,7 +303,7 @@ export const CalendarPage: React.FC = () => {
     try {
       const startDT = `${newEvent.date}T${newEvent.startTime}:00`;
       const endDT = `${newEvent.date}T${newEvent.endTime}:00`;
-      
+
       const storedUser = localStorage.getItem("user");
       let teacherName = "";
       if (storedUser) {
@@ -344,18 +316,18 @@ export const CalendarPage: React.FC = () => {
         start_time: startDT,
         end_time: endDT,
         event_type: newEvent.type,
-        color: eventTypeColors[newEvent.type] || "#264796",
+        color: eventTypeColors[newEvent.type] || "#0b4a87",
         location: newEvent.location,
         is_all_day: false,
         teacher_name: teacherName,
       };
 
-      const url = editEventId 
+      const url = editEventId
         ? `${API_ENDPOINTS.CALENDAR}/events/${editEventId}`
         : `${API_ENDPOINTS.CALENDAR}/events`;
-        
+
       const method = editEventId ? "PUT" : "POST";
-      
+
       const res = await fetch(url, {
         method,
         headers: {
@@ -366,38 +338,41 @@ export const CalendarPage: React.FC = () => {
         },
         body: JSON.stringify(payload),
       });
-      
+
       if (res.ok) {
         setIsModalOpen(false);
         fetchEventsAndNotifications();
+      } else {
+        const body = await res.json().catch(() => null);
+        setEventError(body?.detail || body?.error?.message || "The event could not be saved.");
       }
-    } catch (err) {
-      console.error("Failed to save event:", err);
+    } catch {
+      setEventError("Could not reach the server. Check your connection and try again.");
     }
   };
 
   const renderCalendarDays = () => {
     const days = [];
     const todayDate = new Date();
-    
+
     for (let i = 0; i < firstDayOfMonth; i++) {
       days.push(<div key={`empty-${i}`} className="h-24 sm:h-32 p-1 border border-transparent bg-slate-50/50 dark:bg-slate-800/20 rounded-xl" />);
     }
-    
+
     for (let i = 1; i <= daysInMonth; i++) {
       const date = new Date(year, month, i);
       const dateStr = toLocalISODate(date);
       const dayEvents = eventsByDate.get(dateStr) || [];
       const isToday = i === todayDate.getDate() && month === todayDate.getMonth() && year === todayDate.getFullYear();
       const isSelected = selectedDate ? toLocalISODate(selectedDate) === dateStr : false;
-      
+
       days.push(
-        <div 
-          key={i} 
+        <div
+          key={i}
           onClick={() => setSelectedDate(date)}
           className={`h-24 sm:h-32 p-2 border rounded-xl overflow-hidden cursor-pointer transition-all ${
-            isToday ? 'border-blue-500 bg-blue-50/30' : 
-            isSelected ? 'border-slate-400 bg-slate-100/50' : 
+            isToday ? 'border-blue-500 bg-blue-50/30' :
+            isSelected ? 'border-slate-400 bg-slate-100/50' :
             'border-slate-200/60 bg-white/40 hover:bg-white hover:shadow-sm'
           }`}
         >
@@ -409,19 +384,19 @@ export const CalendarPage: React.FC = () => {
             </span>
             {dayEvents.length > 0 && (
               <span className="text-[10px] font-bold text-slate-400">
-                {dayEvents.length} events
+                {dayEvents.length} {dayEvents.length === 1 ? "event" : "events"}
               </span>
             )}
           </div>
-          
+
           <div className="space-y-1 overflow-y-auto max-h-[calc(100%-1.75rem)] scrollbar-hide">
             {dayEvents.slice(0, 3).map((ev: CalendarEvent, idx: number) => (
-              <div 
-                key={idx} 
+              <div
+                key={idx}
                 className="text-[10px] px-1.5 py-0.5 rounded truncate border"
-                style={{ 
-                  backgroundColor: `${eventTypeColors[ev.type.toLowerCase()] || ev.color}15`, 
-                  color: eventTypeColors[ev.type.toLowerCase()] || ev.color,
+                style={{
+                  backgroundColor: `${eventTypeColors[ev.type.toLowerCase()] || ev.color}15`,
+                  color: readable(eventTypeColors[ev.type.toLowerCase()] || ev.color),
                   borderColor: `${eventTypeColors[ev.type.toLowerCase()] || ev.color}30`
                 }}
                 title={ev.title}
@@ -438,16 +413,16 @@ export const CalendarPage: React.FC = () => {
         </div>
       );
     }
-    
+
     return days;
   };
 
-  const selectedDayEvents = selectedDate 
+  const selectedDayEvents = selectedDate
     ? (eventsByDate.get(toLocalISODate(selectedDate)) || [])
     : [];
 
   return (
-    <div className="space-y-6 animate-fade-in pb-20">
+    <div className="space-y-6 pb-20">
       {/* Header */}
       <div className="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
         <div>
@@ -457,15 +432,10 @@ export const CalendarPage: React.FC = () => {
           <p className="mt-1 text-sm" style={{ color: "var(--color-text-muted)" }}>
             Manage your schedule, deadlines, and appointments in one place.
           </p>
+          <p className="mt-1 text-xs font-semibold" style={{ color: "var(--color-brand-blue)" }}><AcademicPeriod /></p>
         </div>
 
         <div className="flex flex-col sm:flex-row gap-3">
-          {GOOGLE_CALENDAR_UI_ENABLED && (
-            <button onClick={syncGoogleCalendar} className="btn btn-outline" disabled={googleSyncing}>
-              {googleSyncing ? <RefreshCw size={16} className="animate-spin" /> : <Cloud size={16} />}
-              {googleConnected ? "Sync Google Calendar" : "Connect Google Calendar"}
-            </button>
-          )}
           <div className="relative">
             <Search size={15} className="absolute left-3 top-1/2 -translate-y-1/2" style={{ color: "var(--color-text-muted)" }} />
             <input
@@ -482,11 +452,7 @@ export const CalendarPage: React.FC = () => {
         </div>
       </div>
 
-      {googleMessage && (
-        <div className="rounded-xl border border-blue-200 bg-blue-50 px-4 py-3 text-sm text-blue-800">
-          {googleMessage}
-        </div>
-      )}
+      <GoogleCalendarSync calendarBase={API_ENDPOINTS.CALENDAR} />
 
       {/* Notifications Banner */}
       {notifications.length > 0 && (
@@ -499,10 +465,10 @@ export const CalendarPage: React.FC = () => {
             <div className="mt-1 flex flex-wrap gap-2">
               {notifications.map((notif, i) => (
                 <span key={i} className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md text-xs font-medium border"
-                      style={{ 
-                        backgroundColor: `${eventTypeColors[notif.type.toLowerCase()] || notif.color}15`, 
-                        color: eventTypeColors[notif.type.toLowerCase()] || notif.color, 
-                        borderColor: `${eventTypeColors[notif.type.toLowerCase()] || notif.color}30` 
+                      style={{
+                        backgroundColor: `${eventTypeColors[notif.type.toLowerCase()] || notif.color}15`,
+                        color: readable(eventTypeColors[notif.type.toLowerCase()] || notif.color),
+                        borderColor: `${eventTypeColors[notif.type.toLowerCase()] || notif.color}30`
                       }}>
                   {notif.message}
                 </span>
@@ -515,7 +481,7 @@ export const CalendarPage: React.FC = () => {
       {/* Filters */}
       <div className="flex gap-4 overflow-x-auto pb-2 scrollbar-hide">
         {[
-          { id: "custom", label: "My Events", color: "#264796" },
+          { id: "custom", label: "My Events", color: "#0b4a87" },
           { id: "class", label: "Classes", color: "#7c3aed" },
           { id: "appointment", label: "Appointments", color: "#16a34a" },
           { id: "deadline", label: "Deadlines", color: "#d97706" },
@@ -527,9 +493,9 @@ export const CalendarPage: React.FC = () => {
             className={`flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold whitespace-nowrap transition-all border ${
               activeFilters.has(filter.id) ? 'shadow-sm' : 'opacity-60 bg-transparent'
             }`}
-            style={{ 
+            style={{
               backgroundColor: activeFilters.has(filter.id) ? `${filter.color}15` : 'transparent',
-              color: activeFilters.has(filter.id) ? filter.color : 'var(--color-text-muted)',
+              color: activeFilters.has(filter.id) ? readable(filter.color) : 'var(--color-text-muted)',
               borderColor: activeFilters.has(filter.id) ? `${filter.color}40` : 'var(--color-border)',
             }}
           >
@@ -560,7 +526,7 @@ export const CalendarPage: React.FC = () => {
                 </div>
               </div>
             </div>
-            
+
             <div className="p-4">
               <div className="grid grid-cols-7 gap-2 mb-2">
                 {dayNames.map(day => (
@@ -569,7 +535,7 @@ export const CalendarPage: React.FC = () => {
                   </div>
                 ))}
               </div>
-              
+
               {loading ? (
                 <div className="h-96 flex items-center justify-center">
                   <Loader2 className="animate-spin text-blue-500" size={32} />
@@ -591,11 +557,11 @@ export const CalendarPage: React.FC = () => {
                   {selectedDate ? selectedDate.toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }) : "Select a date"}
                 </h3>
                 <p className="text-xs mt-0.5" style={{ color: "var(--color-text-muted)" }}>
-                  {selectedDayEvents.length} events scheduled
+                  {selectedDayEvents.length} {selectedDayEvents.length === 1 ? "event" : "events"} scheduled
                 </p>
               </div>
             </div>
-            
+
             <div className="p-4 flex-1 overflow-y-auto space-y-3">
               {!selectedDate ? (
                 <div className="text-center py-10 text-slate-400">
@@ -612,7 +578,7 @@ export const CalendarPage: React.FC = () => {
                     <div className="absolute left-0 top-0 bottom-0 w-1.5" style={{ backgroundColor: eventTypeColors[ev.type.toLowerCase()] || ev.color }} />
                     <div className="pl-3">
                       <div className="flex items-center justify-between mb-1">
-                        <span className="text-[10px] font-bold uppercase tracking-widest flex items-center gap-1" style={{ color: eventTypeColors[ev.type.toLowerCase()] || ev.color }}>
+                        <span className="text-[10px] font-bold uppercase tracking-widest flex items-center gap-1" style={{ color: readable(eventTypeColors[ev.type.toLowerCase()] || ev.color) }}>
                           {eventTypeIcons[ev.type.toLowerCase()] || eventTypeIcons["custom"]} {ev.type}
                         </span>
                         <span className="text-xs font-semibold" style={{ color: "var(--color-text-secondary)" }}>
@@ -628,17 +594,17 @@ export const CalendarPage: React.FC = () => {
                           <MapPin size={12} /> {ev.location}
                         </div>
                       )}
-                      
+
                       {ev.editable && (
                         <div className="absolute right-2 top-1/2 -translate-y-1/2 flex flex-col gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                          <button 
+                          <button
                             onClick={(e) => { e.stopPropagation(); openEditModal(ev); }}
                             className="p-1.5 bg-blue-50 text-blue-600 rounded-md hover:bg-blue-100 transition-colors"
                             title="Edit Event"
                           >
                             <Edit2 size={14} />
                           </button>
-                          <button 
+                          <button
                             onClick={(e) => { e.stopPropagation(); handleDeleteEvent(ev.raw_id); }}
                             className="p-1.5 bg-red-50 text-red-600 rounded-md hover:bg-red-100 transition-colors"
                             title="Delete Event"
@@ -657,9 +623,16 @@ export const CalendarPage: React.FC = () => {
       </div>
 
       {/* Edit/Create Modal */}
+      {pageError && (
+        <div role="alert" className="fixed bottom-4 right-4 z-50 flex max-w-sm items-start gap-3 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700 shadow-lg">
+          <span>{pageError}</span>
+          <button type="button" onClick={() => setPageError("")} className="font-bold hover:underline">Dismiss</button>
+        </div>
+      )}
+
       {isModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/40 backdrop-blur-sm">
-          <GlassCard className="w-full max-w-md animate-fade-in-up p-0 overflow-hidden">
+          <GlassCard className="w-full max-w-md animate-fade-in p-0 overflow-hidden">
             <div className="flex items-center justify-between p-4 border-b" style={{ borderColor: "var(--color-border)", background: "var(--color-bg-grad1)" }}>
               <h2 className="font-bold flex items-center gap-2">
                 {editEventId ? <Edit2 size={18} className="text-blue-600" /> : <Plus size={18} className="text-blue-600" />}
@@ -669,11 +642,11 @@ export const CalendarPage: React.FC = () => {
                 <X size={18} />
               </button>
             </div>
-            
+
             <form onSubmit={handleSaveEvent} className="p-5 space-y-4">
               <div>
                 <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Event Title *</label>
-                <input 
+                <input
                   required
                   value={newEvent.title}
                   onChange={e => setNewEvent({...newEvent, title: e.target.value})}
@@ -681,11 +654,11 @@ export const CalendarPage: React.FC = () => {
                   placeholder="e.g. Department Meeting"
                 />
               </div>
-              
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Type</label>
-                  <select 
+                  <select
                     value={newEvent.type}
                     onChange={e => setNewEvent({...newEvent, type: e.target.value})}
                     className="form-input"
@@ -697,7 +670,7 @@ export const CalendarPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Date *</label>
-                  <input 
+                  <input
                     required
                     type="date"
                     value={newEvent.date}
@@ -706,11 +679,11 @@ export const CalendarPage: React.FC = () => {
                   />
                 </div>
               </div>
-              
+
               <div className="grid grid-cols-2 gap-4">
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Start Time *</label>
-                  <input 
+                  <input
                     required
                     type="time"
                     value={newEvent.startTime}
@@ -720,7 +693,7 @@ export const CalendarPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">End Time *</label>
-                  <input 
+                  <input
                     required
                     type="time"
                     value={newEvent.endTime}
@@ -732,17 +705,17 @@ export const CalendarPage: React.FC = () => {
 
               <div>
                 <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Location</label>
-                <input 
+                <input
                   value={newEvent.location}
                   onChange={e => setNewEvent({...newEvent, location: e.target.value})}
                   className="form-input"
                   placeholder="Room, Link, etc."
                 />
               </div>
-              
+
               <div>
                 <label className="block text-xs font-bold uppercase tracking-widest text-slate-500 mb-1">Description</label>
-                <textarea 
+                <textarea
                   value={newEvent.description}
                   onChange={e => setNewEvent({...newEvent, description: e.target.value})}
                   className="form-input resize-none"
@@ -750,7 +723,10 @@ export const CalendarPage: React.FC = () => {
                   placeholder="Optional details..."
                 />
               </div>
-              
+
+              {eventError && (
+                <p role="alert" className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm font-medium text-red-700">{eventError}</p>
+              )}
               <div className="pt-4 flex gap-3">
                 <button type="button" onClick={() => setIsModalOpen(false)} className="btn btn-outline flex-1">
                   Cancel

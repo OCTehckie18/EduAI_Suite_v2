@@ -1,25 +1,27 @@
-import React from "react";
+import { lazy } from "react";
+import { ModuleGate } from "../shared/university";
 import { createBrowserRouter } from "react-router-dom";
 import { StudentShell } from "../layouts/StudentShell";
 import { StudentDashboard } from "../features/dashboard/StudentDashboard";
-import { StudentClassrooms } from "../features/classroom/StudentClassrooms";
-import { StudentExams } from "../features/exam/StudentExams";
 import { AuthPage } from "../features/auth/AuthPage";
-import { GamesPage } from "../features/games/GamesPage";
-import { ChainAnswerGamePage } from "../features/games/ChainAnswerGamePage";
-import { QuizController } from "../features/games/QuizController";
-import { AppointmentBookingPage } from "../features/appointments/AppointmentBookingPage";
-import { TrelloBoardsPage } from "../features/trello/TrelloBoardsPage";
-import { TrelloBoardView } from "../features/trello/TrelloBoardView";
 import { ConstructionPage } from "../shared/components/ConstructionPage";
-import { WordCloudPlayerPage } from "../features/games/WordCloudPlayerPage";
-import PresentationSubmissionPortal from "../features/games/PresentationSubmissionPortal";
-import LiveSessionInterface from "../features/games/LiveSessionInterface";
-import AudienceJoinHub from "../features/games/AudienceJoinHub";
-import { StudentCalendar } from "../features/calendar/StudentCalendar";
 
 import { WaitingPage } from "../features/auth/WaitingPage";
 import { ProfileSetupPage } from "../features/auth/ProfileSetupPage";
+
+// Feature pages load on first visit, so the sign-in and dashboard need only the main bundle.
+const StudentClassrooms = lazy(() => import("../features/classroom/StudentClassrooms").then((m) => ({ default: m.StudentClassrooms })));
+const StudentExams = lazy(() => import("../features/exam/StudentExams").then((m) => ({ default: m.StudentExams })));
+const GamesPage = lazy(() => import("../features/games/GamesPage").then((m) => ({ default: m.GamesPage })));
+const ChainAnswerGamePage = lazy(() => import("../features/games/ChainAnswerGamePage").then((m) => ({ default: m.ChainAnswerGamePage })));
+const QuizController = lazy(() => import("../features/games/QuizController").then((m) => ({ default: m.QuizController })));
+const AppointmentBookingPage = lazy(() => import("../features/appointments/AppointmentBookingPage").then((m) => ({ default: m.AppointmentBookingPage })));
+const StudentForms = lazy(() => import("../features/forms/StudentForms").then((m) => ({ default: m.StudentForms })));
+const MyProgressPage = lazy(() => import("../features/progress/MyProgressPage").then((m) => ({ default: m.MyProgressPage })));
+const TrelloBoardsPage = lazy(() => import("../features/trello/TrelloBoardsPage").then((m) => ({ default: m.TrelloBoardsPage })));
+const TrelloBoardView = lazy(() => import("../features/trello/TrelloBoardView").then((m) => ({ default: m.TrelloBoardView })));
+const WordCloudPlayerPage = lazy(() => import("../features/games/WordCloudPlayerPage").then((m) => ({ default: m.WordCloudPlayerPage })));
+const StudentCalendar = lazy(() => import("../features/calendar/StudentCalendar").then((m) => ({ default: m.StudentCalendar })));
 
 export const router = createBrowserRouter([
   {
@@ -41,19 +43,23 @@ export const router = createBrowserRouter([
       { index: true, element: <StudentDashboard /> },
       { path: "classroom", element: <StudentClassrooms /> },
       { path: "exams", element: <StudentExams /> },
-      { path: "games/chain-answer", element: <ChainAnswerGamePage /> },
-      { path: "games/quiz/play", element: <QuizController /> },
+      { path: "games/chain-answer", element: <ModuleGate module="chain_answer"><ChainAnswerGamePage /></ModuleGate> },
+      { path: "games/chain-answer/:sessionId", element: <ModuleGate module="chain_answer"><ChainAnswerGamePage /></ModuleGate> },
+      { path: "games/quiz/play", element: <ModuleGate module="live_quizzes"><QuizController /></ModuleGate> },
       { path: "games", element: <GamesPage /> },
-      { path: "games/word-cloud", element: <WordCloudPlayerPage /> },
-      { path: "games/slido/submit", element: <PresentationSubmissionPortal /> },
-      { path: "games/slido/join", element: <AudienceJoinHub /> },
-      { path: "games/slido/live/:pin", element: <LiveSessionInterface /> },
-      { path: "games/trello", element: <TrelloBoardsPage /> },
-      { path: "games/trello/:boardId", element: <TrelloBoardView /> },
-      { path: "trello", element: <TrelloBoardsPage /> },
-      { path: "trello/:boardId", element: <TrelloBoardView /> },
+      { path: "games/word-cloud", element: <ModuleGate module="word_cloud"><WordCloudPlayerPage /></ModuleGate> },
+      // Slido has no server part yet, so these screens would only show errors.
+      { path: "games/slido/submit", element: <ConstructionPage title="Slido presentations" /> },
+      { path: "games/slido/join", element: <ConstructionPage title="Slido live polls" /> },
+      { path: "games/slido/live/:pin", element: <ConstructionPage title="Slido live polls" /> },
+      { path: "games/trello", element: <ModuleGate module="trello"><TrelloBoardsPage /></ModuleGate> },
+      { path: "games/trello/:boardId", element: <ModuleGate module="trello"><TrelloBoardView /></ModuleGate> },
+      { path: "trello", element: <ModuleGate module="trello"><TrelloBoardsPage /></ModuleGate> },
+      { path: "trello/:boardId", element: <ModuleGate module="trello"><TrelloBoardView /></ModuleGate> },
+      { path: "forms", element: <ModuleGate module="forms"><StudentForms /></ModuleGate> },
+      { path: "progress", element: <MyProgressPage /> },
       { path: "calendar", element: <StudentCalendar /> },
-      { path: "appointments", element: <AppointmentBookingPage /> },
+      { path: "appointments", element: <ModuleGate module="appointments"><AppointmentBookingPage /></ModuleGate> },
       { path: "*", element: <ConstructionPage /> },
     ],
   },

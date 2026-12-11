@@ -3,15 +3,18 @@ from .views import (
     QuizListCreateView,
     QuizDetailView,
     QuizHostView,
+    QuizCloneView,
     QuizSessionListView,
     QuizSessionDetailView,
     QuizSessionJoinView,
     QuizLeaderboardView,
+    QuizSessionReportView,
 )
 
 urlpatterns = [
     path("", QuizListCreateView.as_view(), name="quiz-list-create"),
     path("<int:quiz_id>", QuizDetailView.as_view(), name="quiz-detail"),
+    path("<int:quiz_id>/clone", QuizCloneView.as_view(), name="quiz-clone"),
     path("<int:quiz_id>/host", QuizHostView.as_view(), name="quiz-host"),
     path("<int:quiz_id>/session", QuizHostView.as_view(),
          name="quiz-session-create"),
@@ -24,6 +27,10 @@ urlpatterns = [
          name="quiz-session-join"),
     path("sessions/<str:pin>/join", QuizSessionJoinView.as_view(),
          name="quiz-session-join-plural"),
+    path("session/<str:pin>/report", QuizSessionReportView.as_view(),
+         name="quiz-session-report"),
+    path("sessions/<str:pin>/report", QuizSessionReportView.as_view(),
+         name="quiz-session-report-plural"),
     path("session/<str:pin>/leaderboard", QuizLeaderboardView.as_view(),
          name="quiz-session-leaderboard"),
 ]

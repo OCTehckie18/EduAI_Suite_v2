@@ -11,7 +11,10 @@ venv/
 env/
 media/
 staticfiles/
-
+devOps_assignments/
+generate_ci_doc.py
+.claude/
+brag-output
 # Node / Frontends
 node_modules/
 dist/
@@ -25,3 +28,17 @@ Thumbs.db
 .idea/
 .codebase-memory
 backend dupe
+docs/*PLAN.md
+/*_PLAN.md
+MASTER_ADMIN_OPERATIONS.md
+# local database backups (contain personal data)
+backend/backups/
+
+# Files uploaded while running the app or its tests
+backend/uploads/
+
+# TypeScript incremental build cache
+*.tsbuildinfo
+
+# Load test sign-in tokens (secrets)
+deploy/loadtest/*.json

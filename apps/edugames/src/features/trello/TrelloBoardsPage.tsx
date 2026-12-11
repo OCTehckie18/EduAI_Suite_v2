@@ -2,29 +2,24 @@ import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { Plus, Star, LayoutGrid, Trash2, MoreHorizontal, Shield, LogIn } from 'lucide-react';
 import { useTrelloStore } from '../../store/useTrelloStore';
-import { useAuthStore } from '../../store/useAuthStore';
+import { TrelloErrorBanner } from './components/TrelloErrorBanner';
 import { CreateBoardModal } from './components/CreateBoardModal';
 import { JoinBoardModal } from './components/JoinBoardModal';
 import './trello.css';
 
 export const TrelloBoardsPage: React.FC = () => {
   const navigate = useNavigate();
-  const { boards, toggleStar, deleteBoard, pullFromBackend } = useTrelloStore();
-  const user = useAuthStore((s) => s.user);
-  const fallbackEmail = user?.email || 'student@eduai.com';
+  const { boards, loaded, toggleStar, deleteBoard, load } = useTrelloStore();
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [showJoinModal, setShowJoinModal] = useState(false);
   const [menuOpenId, setMenuOpenId] = useState<string | null>(null);
 
   useEffect(() => {
-    if (fallbackEmail) {
-      pullFromBackend(fallbackEmail);
-    }
-  }, [fallbackEmail, pullFromBackend]);
+    load();
+  }, [load]);
 
-  const accessibleBoards = boards.filter(
-    (b) => b.creatorEmail === fallbackEmail || b.members?.includes(fallbackEmail)
-  );
+  // The server only sends boards this person is on.
+  const accessibleBoards = boards;
 
   const totalPendingRequests = 0; // Disabled per user request
 
@@ -39,9 +34,9 @@ export const TrelloBoardsPage: React.FC = () => {
   };
 
   return (
-    <div className="animate-fade-in-up">
+    <div >
       {/* Header */}
-      <div className="flex items-center justify-between mb-8">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-8">
         <div>
           <h1 className="text-2xl font-bold font-display" style={{ color: 'var(--color-text-primary)' }}>
             Project Boards
@@ -50,7 +45,7 @@ export const TrelloBoardsPage: React.FC = () => {
             Organize your team projects with Kanban boards
           </p>
         </div>
-        <div className="flex gap-3">
+        <div className="flex flex-wrap gap-3">
           <button onClick={() => setShowJoinModal(true)} className="btn bg-white border border-slate-200 hover:bg-slate-50 shadow-sm flex items-center gap-2" style={{ color: 'var(--color-text-primary)' }}>
             <LogIn size={18} />
             Join Board
@@ -61,6 +56,8 @@ export const TrelloBoardsPage: React.FC = () => {
           </button>
         </div>
       </div>
+
+      <TrelloErrorBanner />
 
       {/* Starred Boards */}
       {starredBoards.length > 0 && (
@@ -120,7 +117,7 @@ export const TrelloBoardsPage: React.FC = () => {
       </section>
 
       {/* Empty State */}
-      {accessibleBoards.length === 0 && (
+      {loaded && accessibleBoards.length === 0 && (
         <div className="flex flex-col items-center justify-center py-20">
           <div
             className="w-20 h-20 rounded-2xl flex items-center justify-center mb-5"

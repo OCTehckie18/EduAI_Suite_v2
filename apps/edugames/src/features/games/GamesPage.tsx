@@ -1,4 +1,5 @@
-import React, { useState } from "react";
+import { moduleOn, useUniversity, type ModuleKey } from "../../shared/university";
+import React, { useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Gamepad2,
@@ -7,10 +8,15 @@ import {
   FlaskConical,
   Target,
   HardHat,
+  Maximize2,
 } from "lucide-react";
 import { GlassCard } from "../../shared/components/GlassCard";
 import { motion, AnimatePresence } from "framer-motion";
 
+// Which module each game card belongs to, so cards of switched-off modules are hidden.
+const GAME_MODULES: Record<string, ModuleKey> = {
+  "chain-answer": "chain_answer", "word-cloud-battle": "word_cloud", "quiz-battle-royale": "live_quizzes", "trello-projects": "trello", "slido-polling": "slido",
+};
 const gameCategories = [
   {
     id: "chain-answer",
@@ -24,7 +30,7 @@ const gameCategories = [
     id: "word-cloud-battle",
     title: "Live Word Cloud Battle",
     description:
-      "Ask open-ended questions and watch words appear live in an interactive word cloud powered by Mentimeter.",
+      "Ask open-ended questions and watch words appear live in an live word cloud on the class screen.",
     icon: BarChart,
     color: "from-emerald-400 to-teal-500",
   },
@@ -34,7 +40,7 @@ const gameCategories = [
     description:
       "Students answer MCQs in real time. Points = speed + accuracy. Live leaderboard with Kahoot-style gameplay.",
     icon: Gamepad2,
-    color: "from-blue-400 to-indigo-500",
+    color: "from-blue-400 to-blue-600",
   },
   // {
   //   id: "team-puzzle",
@@ -44,14 +50,15 @@ const gameCategories = [
   //   icon: Users,
   //   color: "from-pink-400 to-rose-500",
   // },
-  // {
-  //   id: "slido-polling",
-  //   title: "Slido — Live Polling & Q&A",
-  //   description:
-  //     "Live polling and Q&A integrated into presentations. Engage students in real-time feedback.",
-  //   icon: BarChart,
-  //   color: "from-purple-400 to-violet-500",
-  // },
+  {
+    id: "slido-polling",
+    title: "Slido: Live Polling & Q&A",
+    description:
+      "Live polling and Q&A for presentations, so you can give feedback in real time.",
+    icon: BarChart,
+    color: "from-blue-400 to-blue-500",
+    underConstruction: true,
+  },
   // {
   //   id: "slido-join",
   //   title: "Join Live Session",
@@ -62,7 +69,7 @@ const gameCategories = [
   // },
   {
     id: "trello-projects",
-    title: "Trello — Project Management",
+    title: "Trello: Project Management",
     description:
       "Kanban-style boards for managing group projects and tasks. Organize work with cards and columns.",
     icon: FlaskConical,
@@ -71,8 +78,31 @@ const gameCategories = [
 ];
 
 export const GamesPage: React.FC = () => {
+  const university = useUniversity();
   const navigate = useNavigate();
   const [selectedGame, setSelectedGame] = useState<string | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+
+  useEffect(() => {
+    const handleFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+
+    document.addEventListener("fullscreenchange", handleFullscreenChange);
+    return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
+  }, []);
+
+  const handleFullscreenToggle = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      // Fullscreen can be denied by the browser or device settings.
+    }
+  };
 
   return (
     <div className="space-y-6">
@@ -89,9 +119,31 @@ export const GamesPage: React.FC = () => {
         </p>
       </div>
 
+      <GlassCard className="flex items-center justify-between gap-4 border border-blue-200/70 bg-blue-50/70 p-4 dark:border-blue-400/20 dark:bg-blue-950/20">
+        <div className="flex items-center gap-3">
+          <Maximize2 size={20} style={{ color: "var(--color-brand-blue)" }} aria-hidden="true" />
+          <div>
+            <p className="font-semibold" style={{ color: "var(--color-text-primary)" }}>
+              Play in full screen
+            </p>
+            <p className="text-sm" style={{ color: "var(--color-text-secondary)" }}>
+              Full screen gives your class more room for interactive games.
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          onClick={handleFullscreenToggle}
+          className="shrink-0 rounded-lg px-4 py-2 text-sm font-semibold text-white transition-transform hover:scale-105 active:scale-95"
+          style={{ background: "var(--color-brand-blue-fill)" }}
+        >
+          {isFullscreen ? "Exit full screen" : "Go full screen"}
+        </button>
+      </GlassCard>
+
       {/* Grid of game types */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {gameCategories.map((category) => (
+        {gameCategories.filter((category) => !GAME_MODULES[category.id] || moduleOn(university, GAME_MODULES[category.id])).map((category) => (
           <motion.div
             key={category.id}
             whileHover={{ scale: 1.02 }}
@@ -106,9 +158,7 @@ export const GamesPage: React.FC = () => {
               } else if (category.id === "word-cloud-battle") {
                 navigate("/games/word-cloud");
               } else if (category.id === "slido-polling") {
-                navigate("/games/slido/submit");
-              } else if (category.id === "slido-join") {
-                navigate("/games/slido/join");
+                // under construction: the tile says so and opens nothing
               } else {
                 setSelectedGame(category.id);
               }
@@ -125,6 +175,11 @@ export const GamesPage: React.FC = () => {
                 >
                   <category.icon size={24} />
                 </div>
+                {(category as { underConstruction?: boolean }).underConstruction && (
+                  <span className="mb-2 inline-flex items-center gap-1.5 rounded-full border border-amber-300 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold uppercase tracking-wide text-amber-800">
+                    <HardHat size={12} /> Under construction
+                  </span>
+                )}
                 <h3
                   className="text-lg font-bold mb-2"
                   style={{ color: "var(--color-text-primary)" }}
@@ -190,8 +245,8 @@ export const GamesPage: React.FC = () => {
                     className="px-6 py-2.5 rounded-xl font-semibold text-white transition-transform hover:scale-105 active:scale-95"
                     style={{
                       background:
-                        "linear-gradient(135deg, var(--color-brand-blue), #3460c4)",
-                      boxShadow: "0 4px 15px rgba(38,71,150,0.3)",
+                        "linear-gradient(135deg, var(--color-brand-blue-fill), var(--color-brand-blue-fill-2))",
+                      boxShadow: "0 4px 15px color-mix(in srgb, var(--color-brand-blue) 30%, transparent)",
                     }}
                   >
                     Go Back

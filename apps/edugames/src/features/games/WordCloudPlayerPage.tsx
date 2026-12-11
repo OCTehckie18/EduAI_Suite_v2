@@ -3,6 +3,8 @@ import { GlassCard } from "../../shared/components/GlassCard";
 import { Send, CheckCircle2, Trophy } from "lucide-react";
 import { motion, AnimatePresence } from "framer-motion";
 
+import { API_BASE_URL, buildWsUrl } from "../../shared/utils/apiConfig";
+import { requestGameFullscreen } from "./fullscreen";
 export const WordCloudPlayerPage: React.FC = () => {
   const [pin, setPin] = useState("");
   const [session, setSession] = useState<{ pin: string; prompt: string; ended?: boolean } | null>(null);
@@ -12,8 +14,9 @@ export const WordCloudPlayerPage: React.FC = () => {
   const [error, setError] = useState("");
 
   const joinSession = async () => {
+    requestGameFullscreen();
     try {
-      const response = await fetch(`${import.meta.env.VITE_API_URL || `${import.meta.env.VITE_API_URL || 'http://localhost:8000'}`}/wordcloud/${pin}`);
+      const response = await fetch(`${API_BASE_URL}/wordcloud/${pin}`);
       if (response.ok) {
         const data = await response.json();
         setSession({ pin, prompt: data.prompt });
@@ -36,18 +39,8 @@ export const WordCloudPlayerPage: React.FC = () => {
     const connect = () => {
       if (isCancelled) return;
 
-      const getWsUrl = () => {
-        const urlStr = import.meta.env.VITE_API_URL || 'http://localhost:8000';
-        if (urlStr.startsWith('/')) {
-          const loc = window.location;
-          const protocol = loc.protocol === 'https:' ? 'wss:' : 'ws:';
-          return `${protocol}//${loc.host}${urlStr}/ws/wordcloud/${session.pin}?role=student`;
-        } else {
-          const url = new URL(urlStr);
-          const protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
-          return `${protocol}//${url.host}/ws/wordcloud/${session.pin}?role=student`;
-        }
-      };
+      const getWsUrl = () =>
+        buildWsUrl(`/ws/wordcloud/${session.pin}?role=student&access_token=${encodeURIComponent(localStorage.getItem("token") || "")}`);
 
       ws = new WebSocket(getWsUrl());
 
@@ -116,9 +109,10 @@ export const WordCloudPlayerPage: React.FC = () => {
             Join Word Cloud
           </h1>
           {error && <p className="text-red-500 text-sm">{error}</p>}
-          <div className="space-y-4">
+          <form className="space-y-4" onSubmit={(e) => { e.preventDefault(); if (pin.length >= 6) void joinSession(); }}>
             <input
               type="text"
+              aria-label="Game PIN"
               value={pin}
               onChange={(e) => setPin(e.target.value.toUpperCase())}
               placeholder="Game PIN"
@@ -127,14 +121,14 @@ export const WordCloudPlayerPage: React.FC = () => {
               maxLength={6}
             />
             <button
-              onClick={joinSession}
+              type="submit"
               disabled={pin.length < 6}
               className="w-full py-4 rounded-xl font-bold text-white text-lg transition-transform hover:scale-105 active:scale-95 disabled:opacity-50 disabled:hover:scale-100"
-              style={{ background: "var(--color-brand-blue)" }}
+              style={{ background: "var(--color-brand-blue-fill)" }}
             >
               Enter
             </button>
-          </div>
+          </form>
         </GlassCard>
       </div>
     );
@@ -157,7 +151,7 @@ export const WordCloudPlayerPage: React.FC = () => {
               setPin("");
             }}
             className="w-full py-4 rounded-xl font-bold text-white text-lg transition-transform hover:scale-105 active:scale-95"
-            style={{ background: "var(--color-brand-blue)" }}
+            style={{ background: "var(--color-brand-blue-fill)" }}
           >
             Back to Home
           </button>
@@ -167,7 +161,7 @@ export const WordCloudPlayerPage: React.FC = () => {
   }
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4" style={{ background: "linear-gradient(135deg, #264796 0%, #2a4fa7 100%)" }}>
+    <div className="min-h-screen flex items-center justify-center p-4" style={{ background: "linear-gradient(135deg, var(--color-brand-blue-fill) 0%, var(--color-brand-blue-fill-2) 100%)" }}>
       <GlassCard className="w-full max-w-lg p-8">
         <div className="text-center mb-8">
           <p className="text-sm uppercase tracking-wider font-bold" style={{ color: "var(--color-brand-gold)" }}>Live Prompt</p>

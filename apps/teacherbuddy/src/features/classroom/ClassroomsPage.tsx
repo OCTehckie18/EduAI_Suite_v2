@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { useTerms } from "../../shared/university";
 import {
   Users,
   Clock,
@@ -30,13 +31,13 @@ import {
   CheckCircle2,
   XCircle,
   Timer,
-  Sparkles,
   ShieldAlert,
   Copy,
   Check,
 } from "lucide-react";
 import { useParams, useNavigate } from "react-router-dom";
 import { API_ENDPOINTS } from "../../shared/utils/apiConfig";
+import { GradebookTab } from "./GradebookTab";
 
 const API_URL = API_ENDPOINTS.BASE;
 
@@ -50,6 +51,7 @@ const DEPARTMENTS = [
 ];
 
 export const ClassroomsPage: React.FC = () => {
+  const t = useTerms();
   const { courseId } = useParams<{ courseId: string }>();
   const navigate = useNavigate();
   const [classrooms, setClassrooms] = useState<any[]>([]);
@@ -69,7 +71,7 @@ export const ClassroomsPage: React.FC = () => {
 
   const [search, setSearch] = useState("");
   const [activeTab, setActiveTab] = useState<
-    "home" | "assignments" | "students" | "engagement"
+    "home" | "assignments" | "students" | "gradebook" | "engagement"
   >("home");
 
   // Engagement State
@@ -116,12 +118,24 @@ export const ClassroomsPage: React.FC = () => {
   const [courseForm, setCourseForm] = useState({
     code: "",
     name: "",
-    batch: `${new Date().getFullYear()}-A`,
+    program_id: "",
+    batch_id: "",
+    section_id: "",
     description: "",
     enrollment_code: "",
-    color: "#264796",
-    teacher_name: "",
+    color: "#0b4a87",
   });
+  const [classOptions, setClassOptions] = useState<{
+    department: { id: number; name: string } | null;
+    programs: {
+      id: number;
+      name: string;
+      code: string;
+      batches: { id: number; name: string; academic_year: string; sections: { id: number; name: string }[] }[];
+    }[];
+  } | null>(null);
+  const [extractError, setExtractError] = useState("");
+  const [classOptionsError, setClassOptionsError] = useState("");
   const [isExtracting, setIsExtracting] = useState(false);
   const [coursePlanFile, setCoursePlanFile] = useState<File | null>(null);
 
@@ -138,6 +152,8 @@ export const ClassroomsPage: React.FC = () => {
     department: DEPARTMENTS[0],
   });
   const [studentTab, setStudentTab] = useState<"manual" | "csv">("manual");
+  const [studentMsg, setStudentMsg] = useState<{ kind: "ok" | "error"; text: string } | null>(null);
+  const [enrolling, setEnrolling] = useState(false);
   const studentFileInputRef = useRef<HTMLInputElement>(null);
 
   const [announcementForm, setAnnouncementForm] = useState({
@@ -242,11 +258,14 @@ export const ClassroomsPage: React.FC = () => {
     setProfileLoading(true);
     setProfileTab("overview");
     try {
-      const res = await fetch(`${API_URL}/engagement/student/${studentId}`);
+      // Ask about the class that is open, so the profile never mixes in another class's work.
+      const query = selected?.id ? `?course_id=${selected.id}` : "";
+      const res = await fetch(`${API_URL}/engagement/student/${studentId}${query}`);
       const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Failed to load student profile.");
       setStudentProfileData(data);
-    } catch {
-      setErrorMsg("Failed to load student profile.");
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Failed to load student profile.");
     } finally {
       setProfileLoading(false);
     }
@@ -316,6 +335,8 @@ export const ClassroomsPage: React.FC = () => {
         return "Needs Attention";
       case "at_risk":
         return "At Risk";
+      case "no_data":
+        return "No data yet";
       default:
         return "Unknown";
     }
@@ -353,33 +374,36 @@ export const ClassroomsPage: React.FC = () => {
     try {
       const res = await action();
       if (!res.ok) {
-        // Only try to read body for non-204 error responses
-        let errorDetail = `HTTP ${res.status}`;
+        // Show the server's own reason, not the raw response body.
+        let errorDetail = `The request failed (${res.status}).`;
         try {
           const text = await res.text();
-          if (text) errorDetail = text;
+          try {
+            const body = JSON.parse(text);
+            errorDetail = body.detail || body.error?.message || errorDetail;
+          } catch {
+            if (text && text.length < 200) errorDetail = text;
+          }
         } catch {}
         throw new Error(errorDetail);
       }
       onSuccess();
       setErrorMsg(null);
     } catch (err: any) {
-      console.error("API call failed:", err);
-      setErrorMsg("Something went wrong: " + err.message);
+      setErrorMsg(err instanceof TypeError ? "Could not reach the server. Check your connection and try again." : err.message);
     }
   };
 
   const resetCourseForm = () => {
-    const storedUser = localStorage.getItem("user");
-    const teacherName = storedUser ? JSON.parse(storedUser).name : "";
     setCourseForm({
       code: "",
       name: "",
-      batch: "",
+      program_id: "",
+      batch_id: "",
+      section_id: "",
       description: "",
       enrollment_code: "",
-      color: "#264796",
-      teacher_name: teacherName,
+      color: "#0b4a87",
     });
     setCoursePlanFile(null);
   };
@@ -387,9 +411,10 @@ export const ClassroomsPage: React.FC = () => {
   const handleCreateCourse = (e: React.FormEvent) => {
     e.preventDefault();
     const formData = new FormData();
-    Object.entries(courseForm).forEach(([key, val]) =>
-      formData.append(key, val),
-    );
+    const { program_id: _program, ...courseFields } = courseForm;
+    Object.entries(courseFields).forEach(([key, val]) => {
+      if (val !== "") formData.append(key, val);
+    });
     if (coursePlanFile) formData.append("file", coursePlanFile);
 
     handleApiCall(
@@ -409,47 +434,43 @@ export const ClassroomsPage: React.FC = () => {
 
   const handleExtractDetails = async (file: File) => {
     setIsExtracting(true);
+    setExtractError("");
     const formData = new FormData();
     formData.append("file", file);
-
     try {
-      const res = await fetch(`${API_URL}/courses/extract_details`, {
-        method: "POST",
-        body: formData,
-      });
-      if (res.ok) {
-        const data = await res.json();
-        console.log("Raw Extracted Data:", data);
-        setCourseForm((prev) => ({
-          ...prev,
-          code: (data.code && data.code.trim()) || prev.code,
-          name: (data.name && data.name.trim()) || prev.name,
-          teacher_name:
-            (data.teacher_name && data.teacher_name.trim()) ||
-            prev.teacher_name,
-          description:
-            data.description || data.programmes
-              ? `${data.description || data.programmes}`
-              : prev.description,
-        }));
-      }
-    } catch (err) {
-      console.error("Extraction failed", err);
+      const res = await fetch(`${API_URL}/courses/extract_details`, { method: "POST", body: formData });
+      if (!res.ok) throw new Error();
+      const data = await res.json();
+      setCourseForm((prev) => ({
+        ...prev,
+        code: (data.code && data.code.trim()) || prev.code,
+        name: (data.name && data.name.trim()) || prev.name,
+        description:
+          data.description || data.programmes
+            ? `${data.description || data.programmes}`
+            : prev.description,
+      }));
+    } catch {
+      setExtractError("Could not read details from that file. Fill them in by hand.");
     } finally {
       setIsExtracting(false);
     }
   };
 
   useEffect(() => {
-    if (showCourseModal) {
-      const storedUser = localStorage.getItem("user");
-      if (storedUser) {
-        const user = JSON.parse(storedUser);
-        if (user.name) {
-          setCourseForm((prev) => ({ ...prev, teacher_name: user.name }));
-        }
+    if (!showCourseModal) return;
+    setClassOptionsError("");
+    (async () => {
+      try {
+        const res = await fetch(`${API_URL}/courses/options/`, { headers: authHeaders() });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.detail || "Could not load the classes for your department.");
+        setClassOptions(data);
+      } catch (err) {
+        setClassOptions(null);
+        setClassOptionsError(err instanceof Error ? err.message : "Could not load the classes for your department.");
       }
-    }
+    })();
   }, [showCourseModal]);
 
   const handleDeleteCourse = (id: number) => {
@@ -498,46 +519,75 @@ export const ClassroomsPage: React.FC = () => {
     });
   };
 
-  const handleAddStudentManual = (e: React.FormEvent) => {
-    e.preventDefault();
-    handleApiCall(
-      () =>
-        fetch(`${API_URL}/students/${selectedId}`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(studentForm),
-        }),
-      () => {
-        setStudentForm({
-          name: "",
-          email: "",
-          registration_number: "",
-          student_class: "",
-          department: DEPARTMENTS[0],
-        });
-        setShowStudentModal(false);
-        fetchCourseData();
-      },
-    );
+  const readDetail = async (res: Response) => {
+    try {
+      const data = await res.json();
+      return data?.detail || data?.error?.message || data?.message || "";
+    } catch {
+      return "";
+    }
   };
 
-  const handleBulkUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (!e.target.files || !e.target.files[0] || !selectedId) return;
-    const file = e.target.files[0];
-    const formData = new FormData();
-    formData.append("file", file);
-
-    handleApiCall(
-      () =>
-        fetch(`${API_URL}/students/bulk_upload/${selectedId}`, {
-          method: "POST",
-          body: formData,
+  const handleAddStudentManual = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (enrolling) return;
+    setEnrolling(true);
+    setStudentMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/students/${selectedId}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: studentForm.email.trim(),
+          registration_number: studentForm.registration_number.trim(),
         }),
-      () => {
-        setShowStudentModal(false);
-        fetchCourseData();
-      },
-    );
+      });
+      if (!res.ok) {
+        setStudentMsg({ kind: "error", text: (await readDetail(res)) || `Could not enroll the student (${res.status}).` });
+        return;
+      }
+      const added = await res.json().catch(() => null);
+      setStudentMsg({ kind: "ok", text: `${added?.name || "The student"} is now enrolled.` });
+      setStudentForm({ ...studentForm, email: "", registration_number: "" });
+      fetchCourses();
+      fetchCourseData();
+    } catch {
+      setStudentMsg({ kind: "error", text: "Could not reach the server. Check your connection and try again." });
+    } finally {
+      setEnrolling(false);
+    }
+  };
+
+  const handleBulkUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    if (!input.files || !input.files[0] || !selectedId || enrolling) return;
+    const formData = new FormData();
+    formData.append("file", input.files[0]);
+    setEnrolling(true);
+    setStudentMsg(null);
+    try {
+      const res = await fetch(`${API_URL}/students/bulk_upload/${selectedId}`, { method: "POST", body: formData });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) {
+        setStudentMsg({ kind: "error", text: data?.detail || `The file could not be used (${res.status}).` });
+        return;
+      }
+      const skipped: { who: string; reason: string }[] = data?.skipped || [];
+      const parts = [`${data?.enrolled ?? 0} enrolled`];
+      if (data?.already_enrolled) parts.push(`${data.already_enrolled} were already in the class`);
+      if (skipped.length) {
+        const shown = skipped.slice(0, 5).map((x) => `${x.who} (${x.reason})`).join("; ");
+        parts.push(`${skipped.length} skipped: ${shown}${skipped.length > 5 ? "; and more" : ""}`);
+      }
+      setStudentMsg({ kind: skipped.length ? "error" : "ok", text: parts.join(". ") + "." });
+      fetchCourses();
+      fetchCourseData();
+    } catch {
+      setStudentMsg({ kind: "error", text: "Could not reach the server. Check your connection and try again." });
+    } finally {
+      setEnrolling(false);
+      input.value = "";
+    }
   };
 
   const handleDeleteStudent = (id: number) => {
@@ -627,10 +677,10 @@ export const ClassroomsPage: React.FC = () => {
           headers: authHeaders(),
         }),
       announcement: () =>
-        fetch(`${API_URL}/announcements/${id}`, { method: "DELETE" }),
+        fetch(`${API_URL}/announcements/detail/${id}`, { method: "DELETE" }),
       student: () => fetch(`${API_URL}/students/${id}`, { method: "DELETE" }),
       assignment: () =>
-        fetch(`${API_URL}/assignments/${id}`, { method: "DELETE" }),
+        fetch(`${API_URL}/assignments/detail/${id}`, { method: "DELETE" }),
     };
 
     handleApiCall(actionMap[type], () => {
@@ -668,16 +718,18 @@ export const ClassroomsPage: React.FC = () => {
         </div>
       )}
 
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-3 sm:gap-4">
           <h1
-            className="text-3xl font-extrabold tracking-tight"
+            className="text-2xl sm:text-3xl font-extrabold tracking-tight"
             style={{ color: "var(--color-text-primary)" }}
           >
             Classroom Management
           </h1>
           <button
             onClick={() => {
+              setErrorMsg(null);
+              setExtractError("");
               setShowCourseModal(true);
             }}
             className="btn bg-brand-blue hover:bg-blue-700 text-white shadow-lg shadow-blue-500/30 btn-sm flex items-center gap-2 rounded-xl transition-all hover:-translate-y-0.5"
@@ -686,7 +738,7 @@ export const ClassroomsPage: React.FC = () => {
           </button>
         </div>
         <input
-          className="form-input w-72 rounded-xl border border-slate-300 shadow-sm bg-white text-slate-800 placeholder:text-slate-400"
+          className="form-input w-full sm:w-72 rounded-xl border border-slate-300 shadow-sm bg-white text-slate-800 placeholder:text-slate-400"
           placeholder="Search classrooms..."
           value={search}
           onChange={(e) => setSearch(e.target.value)}
@@ -753,15 +805,15 @@ export const ClassroomsPage: React.FC = () => {
               </p>
             </div>
           ) : (
-            <div className="animate-in fade-in duration-300">
+            <div >
               <div
                 className="p-8 rounded-3xl relative overflow-hidden shadow-2xl"
                 style={{
-                  background: `linear-gradient(135deg, ${selected.color || "var(--color-brand-blue)"}, #1a202c)`,
+                  background: `linear-gradient(135deg, ${selected.color || "var(--color-brand-blue-fill)"}, #1a202c)`,
                 }}
               >
-                <div className="relative z-10 flex flex-col md:flex-row md:justify-between md:items-end gap-6">
-                  <div className="text-white min-w-0">
+                <div className="relative z-10 flex flex-col xl:flex-row xl:justify-between xl:items-end gap-6">
+                  <div className="text-white min-w-0 flex-1">
                     <span className="text-xs font-bold tracking-widest uppercase text-white/50 mb-2 block">
                       Active Dashboard
                     </span>
@@ -829,7 +881,7 @@ export const ClassroomsPage: React.FC = () => {
               </div>
 
               <div className="flex justify-center gap-10 border-b border-slate-200 pb-0 mt-6 px-4">
-                {["home", "assignments", "students", "engagement"].map(
+                {["home", "assignments", "students", "gradebook", "engagement"].map(
                   (tab) => (
                     <button
                       key={tab}
@@ -847,7 +899,7 @@ export const ClassroomsPage: React.FC = () => {
 
               <div className="p-2 py-6">
                 {activeTab === "home" && (
-                  <div className="space-y-8 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                  <div className="space-y-8">
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm">
                         <p className="text-xs font-bold uppercase tracking-widest mb-3 text-slate-500 ">
@@ -864,18 +916,18 @@ export const ClassroomsPage: React.FC = () => {
                       </div>
                       <div className="p-6 rounded-2xl bg-white border border-slate-200 shadow-sm">
                         <p className="text-xs font-bold uppercase tracking-widest mb-3 text-slate-500 ">
-                          Course Progress
+                          Marking progress
                         </p>
                         <div className="space-y-3 mt-1">
                           <div className="flex justify-between items-center">
                             <p className="text-2xl font-extrabold text-slate-900 ">
-                              {selected.progress}%
+                              {selected.progress == null ? "Nothing handed in yet" : `${selected.progress}% marked`}
                             </p>
                           </div>
                           <div className="progress-bar rounded-full h-3 bg-slate-200 ">
                             <div
                               className="progress-fill bg-brand-blue h-3 rounded-full shadow-lg shadow-blue-500/40"
-                              style={{ width: `${selected.progress}%` }}
+                              style={{ width: `${selected.progress ?? 0}%` }}
                             />
                           </div>
                         </div>
@@ -964,7 +1016,7 @@ export const ClassroomsPage: React.FC = () => {
                 )}
 
                 {activeTab === "assignments" && (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                  <div className="space-y-4">
                     <div className="grid gap-4">
                       {assignments.length === 0 ? (
                         <div className="p-16 text-center rounded-2xl bg-white/60 border border-slate-200 ">
@@ -1054,13 +1106,24 @@ export const ClassroomsPage: React.FC = () => {
                   </div>
                 )}
 
+                {activeTab === "gradebook" && selectedId && <GradebookTab courseId={selectedId} />}
+
                 {activeTab === "students" && (
-                  <div className="space-y-4 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between gap-3">
+                      <p className="text-sm font-semibold text-slate-600">{students.length} enrolled</p>
+                      <button
+                        type="button"
+                        onClick={() => { setStudentMsg(null); setStudentTab("manual"); setShowStudentModal(true); }}
+                        className="bg-brand-blue hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl text-sm font-bold shadow-md transition-colors"
+                      >
+                        Enroll students
+                      </button>
+                    </div>
                     {students.length === 0 ? (
                       <div className="text-center py-16 rounded-2xl bg-white/60 border border-slate-200 ">
                         <p className="text-slate-500 font-medium">
-                          No students enrolled. Add some to begin mapping
-                          grades.
+                          No students enrolled yet. Enroll students by email or register number, or give them the join code of this class.
                         </p>
                       </div>
                     ) : (
@@ -1076,15 +1139,17 @@ export const ClassroomsPage: React.FC = () => {
                                 <div
                                   className="w-12 h-12 rounded-xl flex items-center justify-center text-white font-extrabold text-lg shadow-md"
                                   style={{
-                                    background: "var(--color-brand-blue)",
+                                    background: "var(--color-brand-blue-fill)",
                                   }}
                                 >
                                   {s.name.charAt(0)}
                                 </div>
+                                {s.attendance != null && (
                                 <div
                                   className={`absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-white ${s.attendance > 60 ? "bg-emerald-500" : s.attendance > 30 ? "bg-amber-500" : "bg-red-500"}`}
                                   title={`Attendance: ${s.attendance}%`}
                                 />
+                                )}
                               </div>
                               <div>
                                 <p className="font-bold text-slate-900">
@@ -1131,7 +1196,7 @@ export const ClassroomsPage: React.FC = () => {
                 )}
 
                 {activeTab === "engagement" && (
-                  <div className="space-y-6 animate-in fade-in slide-in-from-bottom-4 duration-500">
+                  <div className="space-y-6">
                     {engagementLoading ? (
                       <div className="flex flex-col items-center justify-center py-20">
                         <div className="w-10 h-10 border-4 border-brand-blue border-t-transparent rounded-full animate-spin mb-4"></div>
@@ -1168,7 +1233,7 @@ export const ClassroomsPage: React.FC = () => {
                               </p>
                             </div>
                             <p className="text-3xl font-extrabold text-slate-900">
-                              {engagementData.class_avg_engagement}%
+                              {engagementData.class_avg_engagement == null ? "—" : `${engagementData.class_avg_engagement}%`}
                             </p>
                           </div>
                           <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm">
@@ -1184,15 +1249,15 @@ export const ClassroomsPage: React.FC = () => {
                               </p>
                             </div>
                             <p className="text-3xl font-extrabold text-slate-900">
-                              {engagementData.class_avg_attendance}%
+                              {engagementData.class_avg_attendance == null ? "Not recorded" : `${engagementData.class_avg_attendance}%`}
                             </p>
                           </div>
                           <div className="p-5 rounded-2xl bg-white border border-slate-200 shadow-sm">
                             <div className="flex items-center gap-3 mb-3">
-                              <div className="p-2.5 bg-purple-50 rounded-xl">
+                              <div className="p-2.5 bg-blue-50 rounded-xl">
                                 <FileCheck
                                   size={20}
-                                  className="text-purple-600"
+                                  className="text-blue-600"
                                 />
                               </div>
                               <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
@@ -1356,14 +1421,14 @@ export const ClassroomsPage: React.FC = () => {
                                         </td>
                                         <td className="text-center px-3 py-3.5">
                                           <span className="text-base font-extrabold text-slate-900">
-                                            {s.engagement_score}
+                                            {s.engagement_score ?? "—"}
                                           </span>
                                         </td>
                                         <td className="text-center px-3 py-3.5 font-bold text-slate-700">
-                                          {s.attendance}%
+                                          {s.attendance == null ? "Not recorded" : `${s.attendance}%`}
                                         </td>
                                         <td className="text-center px-3 py-3.5 font-bold text-slate-700">
-                                          {s.assignments.completion_rate}%
+                                          {s.assignments.completion_rate == null ? "—" : `${s.assignments.completion_rate}%`}
                                         </td>
                                         <td className="text-center px-3 py-3.5 font-bold text-slate-700">
                                           {s.games.sessions_played}
@@ -1379,6 +1444,8 @@ export const ClassroomsPage: React.FC = () => {
                                         </td>
                                         <td className="text-center px-3 py-3.5">
                                           <button
+                                            type="button"
+                                            aria-label={`View ${s.name}'s profile`}
                                             className="text-brand-blue hover:bg-blue-50 p-1.5 rounded-lg transition-all"
                                             title="View Profile"
                                           >
@@ -1453,7 +1520,7 @@ export const ClassroomsPage: React.FC = () => {
                                           </p>
                                           <div className="flex items-center gap-3 mt-0.5">
                                             <span className="text-[10px] font-bold text-slate-400">
-                                              Attend: {s.attendance}%
+                                              Attend: {s.attendance == null ? "Not recorded" : `${s.attendance}%`}
                                             </span>
                                             <span className="text-[10px] font-bold text-slate-400">
                                               Assign:{" "}
@@ -1499,8 +1566,8 @@ export const ClassroomsPage: React.FC = () => {
       {/* --- SUPER PREMIUM MODALS --- */}
 
       {showCourseModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-8 w-full max-w-lg shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-fade-in">
+          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-5 sm:p-8 w-full max-w-lg lg:max-w-4xl max-h-[calc(100dvh-2rem)] overflow-y-auto shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
             <div className="flex justify-between items-center mb-6">
               <h3 className="font-extrabold text-2xl text-slate-800 ">
                 Create New Class
@@ -1515,7 +1582,7 @@ export const ClassroomsPage: React.FC = () => {
                 <X size={20} />
               </button>
             </div>
-            <form onSubmit={handleCreateCourse} className="space-y-5">
+            <form onSubmit={handleCreateCourse} className="grid grid-cols-1 lg:grid-cols-2 gap-x-8 gap-y-5">
               <div>
                 <label className={premiumLabel}>Course Code</label>
                 <input
@@ -1540,17 +1607,65 @@ export const ClassroomsPage: React.FC = () => {
                   }
                 />
               </div>
-              <div className="grid grid-cols-2 gap-4">
+              {classOptionsError && (
+                <p className="rounded-xl bg-red-50 p-3 text-sm font-semibold text-red-600 lg:col-span-2">{classOptionsError}</p>
+              )}
+              {classOptions && classOptions.programs.every((p) => p.batches.length === 0) && (
+                <p className="rounded-xl bg-amber-50 p-3 text-sm font-semibold text-amber-700 lg:col-span-2">
+                  No classes are set up{classOptions.department ? ` for ${classOptions.department.name}` : " for your department"} yet. Ask the master admin to add them under Institution Structure.
+                </p>
+              )}
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:contents gap-4">
                 <div>
-                  <label className={premiumLabel}>Batch</label>
-                  <input
+                  <label className={premiumLabel}>Program</label>
+                  <select
+                    required
                     className={premiumInput}
-                    placeholder="2026-A"
-                    value={courseForm.batch}
+                    value={courseForm.program_id}
                     onChange={(e) =>
-                      setCourseForm({ ...courseForm, batch: e.target.value })
+                      setCourseForm({ ...courseForm, program_id: e.target.value, batch_id: "", section_id: "" })
                     }
-                  />
+                  >
+                    <option value="">Select program</option>
+                    {(classOptions?.programs ?? []).filter((p) => p.batches.length > 0).map((p) => (
+                      <option key={p.id} value={p.id}>{p.name} ({p.code})</option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className={premiumLabel}>Class</label>
+                  <select
+                    required
+                    className={premiumInput}
+                    disabled={!courseForm.program_id}
+                    value={courseForm.batch_id}
+                    onChange={(e) => setCourseForm({ ...courseForm, batch_id: e.target.value, section_id: "" })}
+                  >
+                    <option value="">Select class</option>
+                    {(classOptions?.programs.find((p) => String(p.id) === courseForm.program_id)?.batches ?? []).map((b) => (
+                      <option key={b.id} value={b.id}>{b.name}</option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:contents gap-4">
+                <div>
+                  <label className={premiumLabel}>Section</label>
+                  <select
+                    className={premiumInput}
+                    disabled={!courseForm.batch_id}
+                    value={courseForm.section_id}
+                    onChange={(e) => setCourseForm({ ...courseForm, section_id: e.target.value })}
+                  >
+                    <option value="">All sections</option>
+                    {(
+                      classOptions?.programs
+                        .find((p) => String(p.id) === courseForm.program_id)
+                        ?.batches.find((b) => String(b.id) === courseForm.batch_id)?.sections ?? []
+                    ).map((sec) => (
+                      <option key={sec.id} value={sec.id}>Section {sec.name}</option>
+                    ))}
+                  </select>
                 </div>
                 <div>
                   <label className={premiumLabel}>Join Code</label>
@@ -1562,7 +1677,7 @@ export const ClassroomsPage: React.FC = () => {
                   />
                 </div>
               </div>
-              <div>
+              <div className="lg:col-span-2">
                 <label className={premiumLabel}>Description</label>
                 <textarea
                   className={premiumInput}
@@ -1578,18 +1693,11 @@ export const ClassroomsPage: React.FC = () => {
                 />
               </div>
               <div>
-                <label className={premiumLabel}>Teacher Name</label>
+                <label className={premiumLabel}>Teacher</label>
                 <input
-                  required
-                  className={premiumInput}
-                  placeholder="e.g., Prof. Smith"
-                  value={courseForm.teacher_name}
-                  onChange={(e) =>
-                    setCourseForm({
-                      ...courseForm,
-                      teacher_name: e.target.value,
-                    })
-                  }
+                  disabled
+                  className={`${premiumInput} bg-slate-50 cursor-not-allowed`}
+                  value={(() => { try { return JSON.parse(localStorage.getItem("user") || "{}").name || ""; } catch { return ""; } })()}
                 />
               </div>
               <div className="border-2 border-dashed border-slate-300 rounded-2xl p-5 text-center mt-2 hover:bg-slate-50 transition-colors relative">
@@ -1602,7 +1710,7 @@ export const ClassroomsPage: React.FC = () => {
                   </div>
                 )}
                 <p className="text-xs font-bold text-slate-500 mb-3 uppercase tracking-wider">
-                  AI Detail Extraction (PDF/DOCX)
+                  Fill in from a course plan (PDF/DOCX)
                 </p>
                 <input
                   type="file"
@@ -1614,12 +1722,16 @@ export const ClassroomsPage: React.FC = () => {
                   }}
                   className="block w-full text-xs text-slate-500 file:mr-4 file:py-2 file:px-4 file:rounded-xl file:border-0 file:font-bold file:bg-brand-blue/10 file:text-brand-blue hover:file:bg-brand-blue/20 cursor-pointer mx-auto"
                 />
+                {extractError && <p role="alert" className="mt-2 text-xs font-medium text-red-600">{extractError}</p>}
               </div>
+              {errorMsg && (
+                <p role="alert" className="lg:col-span-2 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm font-medium text-red-700">{errorMsg}</p>
+              )}
               <button
                 type="submit"
-                className="w-full bg-brand-blue hover:bg-blue-700 text-white shadow-lg shadow-brand-blue/30 py-4 rounded-xl font-bold text-lg transition-all hover:-translate-y-1"
+                className="w-full lg:col-span-2 bg-brand-blue hover:bg-blue-700 text-white shadow-lg shadow-brand-blue/30 py-4 rounded-xl font-bold text-lg transition-all hover:-translate-y-1"
               >
-                Initialize Course
+                Create class
               </button>
             </form>
           </div>
@@ -1627,8 +1739,8 @@ export const ClassroomsPage: React.FC = () => {
       )}
 
       {showStudentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-8 w-full max-w-lg shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-fade-in">
+          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-5 sm:p-8 w-full max-w-lg lg:max-w-2xl max-h-[calc(100dvh-2rem)] overflow-y-auto shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
             <div className="flex justify-between items-center mb-6">
               <h3 className="font-extrabold text-2xl text-slate-800 ">
                 Enroll Students
@@ -1656,101 +1768,55 @@ export const ClassroomsPage: React.FC = () => {
               </button>
             </div>
 
+            {studentMsg && (
+              <p role={studentMsg.kind === "error" ? "alert" : "status"} className={`mb-4 rounded-xl border px-4 py-3 text-sm font-medium ${studentMsg.kind === "error" ? "bg-red-50 border-red-200 text-red-700" : "bg-green-50 border-green-200 text-green-700"}`}>
+                {studentMsg.text}
+              </p>
+            )}
+
             {studentTab === "manual" ? (
               <form onSubmit={handleAddStudentManual} className="space-y-4">
+                <p className="text-sm text-slate-600">
+                  Enter the university email or the register number of the student. They must be on the admitted-students list.
+                </p>
                 <div>
-                  <label className={premiumLabel}>Full Name</label>
+                  <label className={premiumLabel} htmlFor="enroll-email">Email address</label>
                   <input
-                    required
-                    className={premiumInput}
-                    placeholder="John Doe"
-                    value={studentForm.name}
-                    onChange={(e) =>
-                      setStudentForm({ ...studentForm, name: e.target.value })
-                    }
-                  />
-                </div>
-                <div>
-                  <label className={premiumLabel}>Email Address</label>
-                  <input
-                    required
+                    id="enroll-email"
                     type="email"
                     className={premiumInput}
                     placeholder="student@university.edu"
                     value={studentForm.email}
-                    onChange={(e) =>
-                      setStudentForm({ ...studentForm, email: e.target.value })
-                    }
+                    onChange={(e) => setStudentForm({ ...studentForm, email: e.target.value })}
                   />
                 </div>
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className={premiumLabel}>Reg Number</label>
-                    <input
-                      required
-                      className={premiumInput}
-                      placeholder="ID908"
-                      value={studentForm.registration_number}
-                      onChange={(e) =>
-                        setStudentForm({
-                          ...studentForm,
-                          registration_number: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                  <div>
-                    <label className={premiumLabel}>Class</label>
-                    <input
-                      required
-                      className={premiumInput}
-                      placeholder="Section A"
-                      value={studentForm.student_class}
-                      onChange={(e) =>
-                        setStudentForm({
-                          ...studentForm,
-                          student_class: e.target.value,
-                        })
-                      }
-                    />
-                  </div>
-                </div>
                 <div>
-                  <label className={premiumLabel}>Department</label>
-                  <select
-                    className={`${premiumInput} appearance-none cursor-pointer`}
-                    value={studentForm.department}
-                    onChange={(e) =>
-                      setStudentForm({
-                        ...studentForm,
-                        department: e.target.value,
-                      })
-                    }
-                  >
-                    {DEPARTMENTS.map((dept) => (
-                      <option key={dept} value={dept}>
-                        {dept}
-                      </option>
-                    ))}
-                  </select>
+                  <label className={premiumLabel} htmlFor="enroll-reg">{t('register_no')}</label>
+                  <input
+                    id="enroll-reg"
+                    className={premiumInput}
+                    placeholder="e.g. 2025001"
+                    value={studentForm.registration_number}
+                    onChange={(e) => setStudentForm({ ...studentForm, registration_number: e.target.value })}
+                  />
                 </div>
                 <button
                   type="submit"
-                  className="w-full bg-brand-blue hover:bg-blue-700 text-white shadow-lg shadow-brand-blue/30 py-4 mt-2 rounded-xl font-bold text-lg transition-all hover:-translate-y-1"
+                  disabled={enrolling || (!studentForm.email.trim() && !studentForm.registration_number.trim())}
+                  className="w-full bg-brand-blue hover:bg-blue-700 disabled:opacity-50 text-white shadow-lg shadow-brand-blue/30 py-4 mt-2 rounded-xl font-bold text-lg transition-all"
                 >
-                  Add Student
+                  {enrolling ? "Enrolling..." : "Enroll student"}
                 </button>
               </form>
             ) : (
               <div className="space-y-6 py-4">
                 <div className="bg-blue-50 p-4 rounded-xl border border-blue-100 ">
                   <p className="text-sm font-semibold text-brand-blue mb-1">
-                    Supported Formats: CSV, XLSX, TXT
+                    Supported formats: CSV, XLSX, TXT
                   </p>
                   <code className="text-xs font-bold text-slate-600 block mt-1">
-                    Please ensure the file contains: Registration Number, Name,
-                    Email, Class, and Department. Our engine will automatically
-                    extract the details!
+                    One student per row with an Email column and, optionally, a Registration Number column.
+                    Students must be on the admitted-students list.
                   </code>
                 </div>
                 <div className="border-2 border-dashed border-slate-300 rounded-2xl p-8 text-center hover:bg-slate-50 transition-colors">
@@ -1769,8 +1835,8 @@ export const ClassroomsPage: React.FC = () => {
       )}
 
       {showAnnouncementModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-8 w-full max-w-lg shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-fade-in">
+          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-5 sm:p-8 w-full max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
             <div className="flex justify-between items-center mb-6">
               <h3 className="font-extrabold text-2xl text-slate-800 ">
                 Broadcast Message
@@ -1864,8 +1930,8 @@ export const ClassroomsPage: React.FC = () => {
       )}
 
       {showAssignmentModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-8 w-full max-w-lg shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-fade-in">
+          <div className="bg-white [#111] border border-slate-200 rounded-3xl p-5 sm:p-8 w-full max-w-lg lg:max-w-3xl max-h-[calc(100dvh-2rem)] overflow-y-auto shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] [0_20px_60px_-15px_rgba(0,0,0,0.5)]">
             <div className="flex justify-between items-center mb-6">
               <h3 className="font-extrabold text-2xl text-slate-800 ">
                 {editingAssignmentId
@@ -1882,8 +1948,8 @@ export const ClassroomsPage: React.FC = () => {
                 <X size={20} />
               </button>
             </div>
-            <form onSubmit={handleSaveAssignment} className="space-y-4">
-              <div>
+            <form onSubmit={handleSaveAssignment} className="grid grid-cols-1 lg:grid-cols-2 gap-x-6 gap-y-4">
+              <div className="lg:col-span-2">
                 <label className={premiumLabel}>Designation Title</label>
                 <input
                   required
@@ -1898,7 +1964,7 @@ export const ClassroomsPage: React.FC = () => {
                   }
                 />
               </div>
-              <div>
+              <div className="lg:col-span-2">
                 <label className={premiumLabel}>Instructions Payload</label>
                 <textarea
                   required
@@ -1967,11 +2033,11 @@ export const ClassroomsPage: React.FC = () => {
 
               <button
                 type="submit"
-                className="w-full bg-gold text-slate-900 border-none font-bold py-4 rounded-xl hover:bg-yellow-400 shadow-xl shadow-yellow-500/20 text-lg transition-all hover:-translate-y-1 mt-2"
+                className="w-full lg:col-span-2 bg-gold text-slate-900 border-none font-bold py-4 rounded-xl hover:bg-yellow-400 shadow-xl shadow-yellow-500/20 text-lg transition-all hover:-translate-y-1 mt-2"
               >
                 {editingAssignmentId
                   ? "Save Changes & Announce"
-                  : "Activate Assignment Block"}
+                  : "Create assignment"}
               </button>
             </form>
           </div>
@@ -1979,8 +2045,8 @@ export const ClassroomsPage: React.FC = () => {
       )}
 
       {deleteConfirm && (
-        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-white border border-slate-200 rounded-3xl p-8 w-full max-w-sm shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)]">
+        <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-md animate-fade-in">
+          <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-8 w-full max-w-sm max-h-[calc(100dvh-2rem)] overflow-y-auto shadow-[0_20px_60px_-15px_rgba(0,0,0,0.5)]">
             <div className="flex flex-col items-center text-center">
               <div className="w-16 h-16 bg-red-100 text-red-500 rounded-full flex items-center justify-center mb-4">
                 <AlertTriangle size={32} />
@@ -2012,8 +2078,8 @@ export const ClassroomsPage: React.FC = () => {
       )}
 
       {showSubmissionsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-in fade-in duration-200">
-          <div className="bg-white border border-slate-200 rounded-3xl p-8 w-full max-w-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] max-h-[85vh] overflow-y-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/40 backdrop-blur-md animate-fade-in">
+          <div className="bg-white border border-slate-200 rounded-3xl p-5 sm:p-8 w-full max-w-2xl shadow-[0_20px_60px_-15px_rgba(0,0,0,0.3)] max-h-[calc(100dvh-2rem)] overflow-y-auto">
             <div className="flex justify-between items-center mb-6">
               <h3 className="font-extrabold text-2xl text-slate-800 ">
                 Student Submissions
@@ -2079,7 +2145,7 @@ export const ClassroomsPage: React.FC = () => {
       {/* ── Student Profile Card Modal ── */}
       {showStudentProfile && (
         <div
-          className="fixed inset-0 z-[60] flex justify-end bg-slate-900/40 backdrop-blur-md animate-in fade-in duration-200"
+          className="fixed inset-0 z-[60] flex justify-end bg-slate-900/40 backdrop-blur-md animate-fade-in"
           onClick={() => setShowStudentProfile(false)}
         >
           <div
@@ -2104,7 +2170,7 @@ export const ClassroomsPage: React.FC = () => {
                   <div
                     className="p-8 pb-6"
                     style={{
-                      background: "linear-gradient(135deg, #264796, #1a202c)",
+                      background: "linear-gradient(135deg, var(--color-brand-blue-fill), #1a202c)",
                     }}
                   >
                     <button
@@ -2118,7 +2184,7 @@ export const ClassroomsPage: React.FC = () => {
                         className="w-20 h-20 rounded-2xl flex items-center justify-center text-white font-black text-3xl shadow-2xl"
                         style={{
                           background:
-                            "linear-gradient(135deg, #3460c4, #d0ae61)",
+                            "linear-gradient(135deg, var(--color-brand-blue-light), var(--color-brand-gold))",
                         }}
                       >
                         {(studentProfileData.name ?? "?").charAt(0)}
@@ -2175,7 +2241,7 @@ export const ClassroomsPage: React.FC = () => {
                         </svg>
                         <div className="absolute inset-0 flex items-center justify-center">
                           <span className="text-white font-black text-lg">
-                            {studentProfileData.engagement_score}
+                            {studentProfileData.engagement_score ?? "—"}
                           </span>
                         </div>
                       </div>
@@ -2253,7 +2319,7 @@ export const ClassroomsPage: React.FC = () => {
                 <div className="p-6 space-y-4">
                   {/* Overview Tab */}
                   {profileTab === "overview" && (
-                    <div className="space-y-4 animate-in fade-in duration-300">
+                    <div className="space-y-4">
                       <div className="grid grid-cols-2 gap-4">
                         <div className="p-4 rounded-xl bg-slate-50 border border-slate-200">
                           <div className="flex items-center gap-2 mb-2">
@@ -2277,7 +2343,7 @@ export const ClassroomsPage: React.FC = () => {
                           <div className="flex items-center gap-2 mb-2">
                             <ClipboardList
                               size={16}
-                              className="text-purple-600"
+                              className="text-blue-600"
                             />
                             <p className="text-[10px] font-bold uppercase tracking-widest text-slate-500">
                               Exams
@@ -2348,7 +2414,7 @@ export const ClassroomsPage: React.FC = () => {
 
                   {/* Assignments Tab */}
                   {profileTab === "assignments" && (
-                    <div className="space-y-3 animate-in fade-in duration-300">
+                    <div className="space-y-3">
                       {studentProfileData.assignments.details.length === 0 ? (
                         <div className="text-center py-12 text-slate-400">
                           <BookOpen size={32} className="mx-auto mb-3" />
@@ -2410,7 +2476,7 @@ export const ClassroomsPage: React.FC = () => {
 
                   {/* Exams Tab */}
                   {profileTab === "exams" && (
-                    <div className="space-y-3 animate-in fade-in duration-300">
+                    <div className="space-y-3">
                       {studentProfileData.exams.details.length === 0 ? (
                         <div className="text-center py-12 text-slate-400">
                           <ClipboardList size={32} className="mx-auto mb-3" />
@@ -2426,7 +2492,7 @@ export const ClassroomsPage: React.FC = () => {
                               className="p-4 rounded-xl bg-white border border-slate-200 flex items-center justify-between"
                             >
                               <div className="flex items-center gap-3">
-                                <div className="p-2 rounded-lg bg-purple-50 text-purple-600">
+                                <div className="p-2 rounded-lg bg-blue-50 text-blue-600">
                                   <ClipboardList size={18} />
                                 </div>
                                 <div>
@@ -2443,7 +2509,7 @@ export const ClassroomsPage: React.FC = () => {
                                 </div>
                               </div>
                               <div className="text-right">
-                                <p className="font-extrabold text-purple-700 text-sm">
+                                <p className="font-extrabold text-blue-700 text-sm">
                                   {e.score !== null ? e.score : "N/A"}
                                 </p>
                                 <span
@@ -2461,7 +2527,7 @@ export const ClassroomsPage: React.FC = () => {
 
                   {/* Games Tab */}
                   {profileTab === "games" && (
-                    <div className="space-y-3 animate-in fade-in duration-300">
+                    <div className="space-y-3">
                       {studentProfileData.games.details.length === 0 ? (
                         <div className="text-center py-12 text-slate-400">
                           <Gamepad2 size={32} className="mx-auto mb-3" />
@@ -2509,7 +2575,7 @@ export const ClassroomsPage: React.FC = () => {
 
                   {/* Timeline Tab */}
                   {profileTab === "timeline" && (
-                    <div className="space-y-1 animate-in fade-in duration-300">
+                    <div className="space-y-1">
                       {studentProfileData.timeline.length === 0 ? (
                         <div className="text-center py-12 text-slate-400">
                           <Activity size={32} className="mx-auto mb-3" />
@@ -2523,7 +2589,7 @@ export const ClassroomsPage: React.FC = () => {
                             (t: any, i: number) => (
                               <div key={i} className="relative">
                                 <div
-                                  className={`absolute -left-[25px] w-4 h-4 rounded-full border-2 border-white ${t.type === "assignment_submission" ? "bg-emerald-500" : t.type === "exam_attempt" ? "bg-purple-500" : "bg-amber-500"}`}
+                                  className={`absolute -left-[25px] w-4 h-4 rounded-full border-2 border-white ${t.type === "assignment_submission" ? "bg-emerald-500" : t.type === "exam_attempt" ? "bg-blue-500" : "bg-amber-500"}`}
                                 />
                                 <div className="p-3 rounded-lg bg-slate-50 border border-slate-200 ml-2">
                                   <div className="flex items-center justify-between">

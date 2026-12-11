@@ -4,8 +4,10 @@ import { useAuthStore } from "../../store/useAuthStore";
 import { useNavigate } from "react-router-dom";
 import logo from "../../../../logo/eduai_logo.png";
 import { API_ENDPOINTS } from "../../shared/utils/apiConfig";
+import { logoSrc, logoVariant, useUniversity } from "../../shared/university";
 
 export const WaitingPage: React.FC = () => {
+  const uni = useUniversity();
   const { status, user, googleLogin, logout } = useAuthStore();
   const navigate = useNavigate();
   const [checking, setChecking] = useState(false);
@@ -47,19 +49,19 @@ export const WaitingPage: React.FC = () => {
       className="min-h-screen flex items-center justify-center p-6"
       style={{ background: "var(--color-bg-start)" }}
     >
-      <div className="w-full max-w-md animate-fade-in-up">
-        <div className="glass-card p-8 text-center">
+      <div className="w-full max-w-md page-enter">
+        <div className="glass-card p-5 sm:p-8 text-center">
           {/* Logo */}
           <div className="flex items-center justify-center gap-3 mb-8">
-            <div className="w-12 h-12 rounded-xl bg-white flex items-center justify-center p-1.5 shadow-lg">
-              <img src={logo} alt="Christ University" className="w-full h-full object-contain" />
+            <div className="w-12 h-12 rounded-xl logo-tile bg-white flex items-center justify-center p-1.5 shadow-lg">
+              <img src={logoSrc(uni) ?? logo} data-variant={logoVariant(uni)} alt={uni.name || "EduAI Suite"} className="w-full h-full object-contain" />
             </div>
             <div className="text-left">
               <p className="font-black text-sm" style={{ color: "var(--color-text-primary)", fontFamily: "var(--font-display)" }}>
                 TeacherBuddy
               </p>
               <p className="text-[10px]" style={{ color: "var(--color-text-muted)" }}>
-                Christ University
+                {uni.name || "EduAI Suite"}
               </p>
             </div>
           </div>
@@ -98,14 +100,19 @@ export const WaitingPage: React.FC = () => {
           >
             {isDenied ? (
               <>
-                Your account has been denied access. If you believe this is an
+                Your teacher application was not approved. If you believe this is an
                 error, please contact your administrator.
+                {user?.rejection_reason && (
+                  <span className="mt-3 block rounded-lg p-3 text-left text-xs" style={{ background: "rgba(239,68,68,0.08)", color: "var(--color-text-secondary)" }}>
+                    <strong>Reason given:</strong> {user.rejection_reason}
+                  </span>
+                )}
               </>
             ) : (
               <>
                 Your account <strong style={{ color: "var(--color-text-secondary)" }}>{user?.email}</strong> has been
-                registered successfully. An administrator will review and
-                approve your access shortly.
+                registered as a teacher application. The Master Admin will review
+                your details and approve your access; use "Check Again" to see the latest status.
               </>
             )}
           </p>
@@ -136,7 +143,7 @@ export const WaitingPage: React.FC = () => {
                 <div
                   className="w-10 h-10 rounded-full flex items-center justify-center font-bold text-sm"
                   style={{
-                    background: "var(--color-brand-blue)",
+                    background: "var(--color-brand-blue-fill)",
                     color: "white",
                   }}
                 >
@@ -175,18 +182,16 @@ export const WaitingPage: React.FC = () => {
           </div>
 
           {/* Contact */}
-          <div className="mt-6 pt-5 border-t" style={{ borderColor: "var(--color-border)" }}>
-            <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
-              Need help? Contact{" "}
-              <a
-                href="mailto:it@christuniversity.in"
-                className="font-semibold"
-                style={{ color: "var(--color-brand-blue)" }}
-              >
-                it@christuniversity.in
-              </a>
-            </p>
-          </div>
+          {uni.contact_email && (
+            <div className="mt-6 pt-5 border-t" style={{ borderColor: "var(--color-border)" }}>
+              <p className="text-xs" style={{ color: "var(--color-text-muted)" }}>
+                Need help? Contact{" "}
+                <a href={`mailto:${uni.contact_email}`} className="font-semibold" style={{ color: "var(--color-brand-blue)" }}>
+                  {uni.contact_email}
+                </a>
+              </p>
+            </div>
+          )}
         </div>
       </div>
     </div>
