@@ -1,9 +1,5 @@
 # EduAI Suite v2
 
-**▸ Overview** · [Why EduAI](docs/guide/01-why.md) · [Who it's for](docs/guide/02-who.md) · [What it does](docs/guide/03-features.md) · [How it's designed](docs/guide/04-design.md) · [Data & trust](docs/guide/05-trust.md) · [For developers](docs/guide/06-developers.md)
-
----
-
 **One academic workspace for a whole university: teachers, students and administrators each get a portal built for their job, with AI help where it saves time and human judgement where it matters.**
 
 Universities run on a patchwork of tools: one for classes, another for exams, spreadsheets for marks, email for announcements, a separate app for quizzes, and paper for answer sheets. Every hand-off between tools loses time and data. EduAI Suite brings that work into one place that the university owns and configures itself.
@@ -24,15 +20,9 @@ Universities run on a patchwork of tools: one for classes, another for exams, sp
 - **AI assists, people decide.** AI reads question papers, suggests marks for long answers and helps plan lessons, but a teacher always confirms the result.
 - **Live and in the room.** PIN-based live quizzes, word clouds and word-chain games run in real time, so the same platform works for daily teaching, not only for records.
 
-### Explore
+### Learn more
 
-| Tab | Read it if you want to know… |
-|---|---|
-| [Why EduAI](docs/guide/01-why.md) | The problem it solves and the vision behind it |
-| [Who it's for](docs/guide/02-who.md) | Each kind of user, what they need and what success looks like |
-| [What it does](docs/guide/03-features.md) | Every feature, portal by portal, and the module switches |
-| [How it's designed](docs/guide/04-design.md) | Product principles, the user experience and the system design in plain language |
-| [Data & trust](docs/guide/05-trust.md) | How student data, privacy, AI use and reliability are handled |
-| [For developers](docs/guide/06-developers.md) | Tech stack, repository map, setup, tests and deployment |
-
-📖 Code-level wiki: [deepwiki.com/OCTehckie18/EduAI_Suite_v2](https://deepwiki.com/OCTehckie18/EduAI_Suite_v2) · Full specifications: [PRD](docs/PRD.md) · [Architecture](docs/ARCHITECTURE.md) · [Design system](docs/DESIGN.md) · [Security](docs/SECURITY.md)
+- 📘 **[Project wiki](https://github.com/OCTehckie18/EduAI_Suite_v2/wiki):** why EduAI exists, who it's for, every feature, how it's designed, and how data is protected
+- 🛠️ **[Contributing](CONTRIBUTING.md):** tech stack, local setup, tests and deployment
+- 🔒 **[Security](docs/SECURITY.md):** the full security standard, including known gaps
+- 📖 **[Code wiki on DeepWiki](https://deepwiki.com/OCTehckie18/EduAI_Suite_v2)**

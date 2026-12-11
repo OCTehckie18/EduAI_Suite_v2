@@ -1,8 +1,6 @@
-# For developers
+# Contributing to EduAI Suite v2
 
-[Overview](../../README.md) · [Why EduAI](01-why.md) · [Who it's for](02-who.md) · [What it does](03-features.md) · [How it's designed](04-design.md) · [Data & trust](05-trust.md) · **▸ For developers**
-
----
+This guide covers the tech stack, how to run the project locally, testing and deployment. For what the product is and why it is built this way, read the [project wiki](https://github.com/OCTehckie18/EduAI_Suite_v2/wiki).
 
 📖 Code-level wiki: [deepwiki.com/OCTehckie18/EduAI_Suite_v2](https://deepwiki.com/OCTehckie18/EduAI_Suite_v2)
 
@@ -78,14 +76,14 @@ Health check: http://localhost:8000/api/v1/health/
 
 ## Environment variables
 
-All of them are listed in [`.env.example`](../../.env.example). The backend reads `backend/.env`.
+All of them are listed in [`.env.example`](.env.example). The backend reads `backend/.env`.
 
 | Variable | Purpose |
 |---|---|
 | `DJANGO_SECRET_KEY`, `JWT_SECRET_KEY` | Signing keys (required in production) |
 | `DATABASE_URL`, `REDIS_URL` | PostgreSQL and Redis connections |
 | `GROQ_API_KEY` | AI features |
-| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CALENDAR_TOKEN_KEY` | Google sign-in and calendar sync ([setup guide](../google-calendar-setup.md)) |
+| `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET`, `CALENDAR_TOKEN_KEY` | Google sign-in and calendar sync ([setup guide](docs/google-calendar-setup.md)) |
 | `SUPABASE_*` | Presentation file storage |
 | `SMTP_*` | Outgoing mail |
 | `CORS_ALLOWED_ORIGINS` | Portal origins allowed to call the API |
@@ -97,16 +95,12 @@ cd backend && python manage.py test        # backend
 cd apps/teacherbuddy && npm test            # a portal (also edugames, landing)
 ```
 
-CI ([`.github/workflows/ci.yml`](../../.github/workflows/ci.yml)) runs Django checks and tests, builds and tests every portal, and fails if a specific university's name is hard-coded in product code.
+CI ([`.github/workflows/ci.yml`](.github/workflows/ci.yml)) runs Django checks and tests, builds and tests every portal, and fails if a specific university's name is hard-coded in product code.
 
 ## Deployment
 
-One university = one installation. [`deploy/prod/`](../../deploy/prod/README.md) has the production Compose file (gunicorn API, Daphne realtime, workers, PostgreSQL, Redis), Caddy TLS, an nginx edge and a backup script. Production settings refuse to start without secret keys and allowed hosts.
+One university = one installation. [`deploy/prod/`](deploy/prod/README.md) has the production Compose file (gunicorn API, Daphne realtime, workers, PostgreSQL, Redis), Caddy TLS, an nginx edge and a backup script. Production settings refuse to start without secret keys and allowed hosts.
 
 ## Further reading
 
-[PRD](../PRD.md) · [Architecture](../ARCHITECTURE.md) · [Security](../SECURITY.md) · [Test plan](../TEST_PLAN.md) · [Design system](../DESIGN.md) · [Plans](../plans/)
-
----
-
-← [Data & trust](05-trust.md) · Back to [Overview](../../README.md)
+[PRD](docs/PRD.md) · [Architecture](docs/ARCHITECTURE.md) · [Security](docs/SECURITY.md) · [Test plan](docs/TEST_PLAN.md) · [Design system](docs/DESIGN.md) · [Plans](docs/plans/)
